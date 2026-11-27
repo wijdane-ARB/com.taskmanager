@@ -13,7 +13,7 @@ class CorsOrigins {
     private final List<String> allowed;
 
     CorsOrigins(@Value("${cors.allowed-origins:}") String origins, Environment environment) {
-        boolean development = environment.matchesProfiles("dev");
+        boolean development = ProdSecurityValidator.developmentOnly(environment);
         allowed = Arrays.stream(origins.split(",", -1))
                 .map(String::strip)
                 .filter(origin -> !origin.isEmpty())

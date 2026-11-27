@@ -12,7 +12,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 abstract class DisposableInfrastructure {
     @Container
-    private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:15-alpine");
+    private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:15-alpine")
+            .withPassword("Disposable-PG-test-only-4nj87");
 
     @Container
     private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
@@ -29,6 +30,8 @@ abstract class DisposableInfrastructure {
         registry.add("spring.data.redis.password", () -> "");
         registry.add("spring.data.redis.ssl.enabled", () -> false);
         registry.add("management.server.port", () -> 0);
+        registry.add("app.security.code-hmac-secret", () -> "disposable-hmac-test-key-only-Y9A7cW3k");
+        registry.add("spring.mail.password", () -> "disposable-mail-test-only-Z7K4");
         registry.add("jwt.secret", () -> "disposable-integration-test-signing-key-1234567890");
     }
 

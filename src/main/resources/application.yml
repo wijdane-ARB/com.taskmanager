@@ -101,8 +101,7 @@ app:
     client-id: ${GOOGLE_CLIENT_ID:placeholder-google-client-id}
   security:
     # Server-side key for HMAC-ing 6-digit verification/reset codes.
-    # DEV default only — set CODE_HMAC_SECRET in every real environment.
-    code-hmac-secret: ${CODE_HMAC_SECRET:dev-only-change-me-code-hmac-secret-0123456789}
+    code-hmac-secret: "${CODE_HMAC_SECRET:}"
 
 logging:
   level:
