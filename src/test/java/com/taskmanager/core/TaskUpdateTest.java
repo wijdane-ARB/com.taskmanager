@@ -26,6 +26,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +39,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -166,6 +170,92 @@ class TaskUpdateTest {
 
         completeTask(mvc, token, taskId);
         assertThat(pendingOccurrenceIds(groupId)).hasSize(1).doesNotContain(oldOccurrenceId);
+    }
+
+    @Test
+    void patchRequiresARuleForRecurringTasks() throws Exception {
+        Task task = createTask(null);
+        String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
+        MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
+
+        mvc.perform(patch("/api/v1/tasks/{taskId}", task.getId())
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"isRecurring":true,"dueDate":"2035-03-10T12:00:00Z","version":%d}
+                                """.formatted(task.getVersion())))
+                .andExpect(status().isBadRequest());
+        assertThat(entityManager.find(Task.class, task.getId()).isRecurring()).isFalse();
+    }
+
+    @Test
+    void patchAndDeleteBothCancelPendingAndStartedSiblings() throws Exception {
+        MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
+        for (boolean patch : List.of(true, false)) {
+            Task task = createTask("DAILY");
+            UUID pending = createSibling(task, TaskStatus.PENDING);
+            UUID started = createSibling(task, TaskStatus.IN_PROGRESS);
+            UUID reopened = createSibling(task, TaskStatus.REOPENED);
+            UUID completed = createSibling(task, TaskStatus.COMPLETED);
+            String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
+
+            var request = patch
+                    ? patch("/api/v1/tasks/{taskId}", task.getId()).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"CANCELLED\",\"version\":" + task.getVersion() + "}")
+                    : delete("/api/v1/tasks/{taskId}", task.getId());
+            mvc.perform(request.header("Authorization", "Bearer " + token)).andExpect(status().isOk());
+
+            for (UUID id : List.of(task.getId(), pending, started, reopened)) {
+                assertThat(entityManager.find(Task.class, id).getStatus()).isEqualTo(TaskStatus.CANCELLED);
+            }
+            assertThat(entityManager.find(Task.class, completed).getStatus()).isEqualTo(TaskStatus.COMPLETED);
+        }
+    }
+
+    private UUID createSibling(Task task, TaskStatus status) {
+        return new TransactionTemplate(transactionManager).execute(transaction -> {
+            Task sibling = new Task("Series sibling", null,
+                    entityManager.getReference(User.class, task.getCreator().getId()),
+                    entityManager.getReference(Project.class, task.getProject().getId()));
+            sibling.setRecurring(true);
+            sibling.setRecurrenceRule("DAILY");
+            sibling.setRecurrenceGroupId(task.getRecurrenceGroupId());
+            sibling.setDueDate(task.getDueDate().plus(1, ChronoUnit.DAYS));
+            sibling.setStatus(status);
+            entityManager.persist(sibling);
+            return sibling.getId();
+        });
+    }
+
+    @Test
+    void aDaylightSavingGapDoesNotMoveTheFollowingOccurrence() throws Exception {
+        Task task = createTask("DAILY");
+        ZoneId zone = ZoneId.of("America/New_York");
+        LocalDate gap = LocalDate.of(2035, 3, 1)
+                .with(java.time.temporal.TemporalAdjusters.dayOfWeekInMonth(2, java.time.DayOfWeek.SUNDAY));
+        LocalTime anchor = LocalTime.of(2, 30);
+        Instant due = gap.minusDays(1).atTime(anchor).atZone(zone).toInstant();
+        String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
+        MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
+        mvc.perform(patch("/api/v1/tasks/{taskId}", task.getId())
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"recurrenceTimeZone":"America/New_York","dueDate":"%s","scheduledTime":"%s","version":%d}
+                                """.formatted(due, due, task.getVersion())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recurrenceTimeZone").value(zone.getId()));
+
+        completeTask(mvc, token, task.getId());
+        Task sunday = entityManager.find(Task.class, pendingOccurrenceIds(task.getRecurrenceGroupId()).getFirst());
+        assertThat(sunday.getDueDate().atZone(zone).toLocalTime()).isEqualTo(LocalTime.of(3, 30));
+        assertThat(sunday.getScheduledTime()).isEqualTo(sunday.getDueDate());
+        completeTask(mvc, token, sunday.getId());
+
+        Task monday = entityManager.find(Task.class, pendingOccurrenceIds(task.getRecurrenceGroupId()).getFirst());
+        assertThat(monday.getDueDate()).isEqualTo(gap.plusDays(1).atTime(anchor).atZone(zone).toInstant());
+        assertThat(monday.getScheduledTime()).isEqualTo(monday.getDueDate());
+        assertThat(monday.getRecurrenceTimeZone()).isEqualTo(zone.getId());
     }
 
     private List<UUID> pendingOccurrenceIds(UUID groupId) {

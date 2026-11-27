@@ -10,6 +10,7 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.Instant;
+import java.time.LocalTime;
 import java.util.UUID;
 
 /**
@@ -78,6 +79,15 @@ public class Task {
 
     @Column(name = "recurrence_group_id")
     private UUID recurrenceGroupId;
+
+    @Column(name = "recurrence_time_zone", length = 80)
+    private String recurrenceTimeZone;
+    @Column(name = "recurrence_local_day")
+    private Integer recurrenceLocalDay;
+    @Column(name = "recurrence_due_time")
+    private LocalTime recurrenceDueTime;
+    @Column(name = "recurrence_scheduled_time")
+    private LocalTime recurrenceScheduledTime;
 
     // ── Status & Priority ───────────────────────────────────────
 
@@ -211,6 +221,18 @@ public class Task {
 
     public boolean isRecurring() { return isRecurring; }
     public void setRecurring(boolean recurring) { isRecurring = recurring; }
+
+    public String getRecurrenceTimeZone() { return recurrenceTimeZone; }
+    public Integer getRecurrenceLocalDay() { return recurrenceLocalDay; }
+    public LocalTime getRecurrenceDueTime() { return recurrenceDueTime; }
+    public LocalTime getRecurrenceScheduledTime() { return recurrenceScheduledTime; }
+
+    public void setRecurrenceSchedule(String zone, Integer day, LocalTime due, LocalTime scheduled) {
+        recurrenceTimeZone = zone;
+        recurrenceLocalDay = day;
+        recurrenceDueTime = due;
+        recurrenceScheduledTime = scheduled;
+    }
 
     public String getRecurrenceRule() { return recurrenceRule; }
     public void setRecurrenceRule(String recurrenceRule) { this.recurrenceRule = recurrenceRule; }

@@ -131,8 +131,9 @@ public interface TaskRepository extends JpaRepository<Task, UUID>,
     void unassignUserFromTeamTasks(@Param("userId") UUID userId, @Param("teamId") UUID teamId);
 
     @org.springframework.data.jpa.repository.Modifying
-    @Query("UPDATE Task t SET t.status = com.taskmanager.core.enums.TaskStatus.CANCELLED, t.version = t.version + 1 WHERE t.recurrenceGroupId = :groupId AND t.status = com.taskmanager.core.enums.TaskStatus.PENDING AND t.id != :excludeId")
-    void cancelFutureOccurrences(@Param("groupId") UUID groupId, @Param("excludeId") UUID excludeId);
+    @Query("UPDATE Task t SET t.status = com.taskmanager.core.enums.TaskStatus.CANCELLED, t.version = t.version + 1 WHERE t.recurrenceGroupId = :groupId AND t.status IN :statuses AND t.id != :excludeId")
+    void cancelOccurrences(@Param("groupId") UUID groupId, @Param("excludeId") UUID excludeId,
+                           @Param("statuses") List<TaskStatus> statuses);
 
     @Query("""
         SELECT t FROM Task t

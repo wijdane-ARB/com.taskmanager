@@ -46,6 +46,9 @@ public record UpdateTaskRequest(
         @Size(max = 100)
         String recurrenceRule,
 
+        @Size(max = 80)
+        String recurrenceTimeZone,
+
         @jakarta.validation.constraints.NotNull(message = "Version is required for optimistic locking")
         Long version
 

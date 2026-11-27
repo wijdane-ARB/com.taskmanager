@@ -32,6 +32,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.DateTimeException;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.YearMonth;
+import java.time.temporal.ChronoUnit;
+import java.util.Locale;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -124,15 +130,7 @@ public class TaskServiceImpl implements TaskService {
         }
 
         if (request.isRecurring()) {
-            if (request.dueDate() == null) {
-                throw new IllegalArgumentException("Recurring tasks must have a due date.");
-            }
-            if (request.recurrenceRule() == null || !isValidRecurrenceRule(request.recurrenceRule())) {
-                throw new IllegalArgumentException("Invalid recurrence rule.");
-            }
-            task.setRecurring(true);
-            task.setRecurrenceRule(request.recurrenceRule());
-            task.setRecurrenceGroupId(UUID.randomUUID());
+            configureRecurrence(task, request.recurrenceRule(), request.recurrenceTimeZone(), true, true);
         }
 
         Task saved = taskRepository.saveAndFlush(task);
@@ -345,43 +343,8 @@ public class TaskServiceImpl implements TaskService {
             }
         }
 
-        if (request.isRecurring() != null) {
-            if (!request.isRecurring()) {
-                if (task.isRecurring()) {
-                    task.setRecurring(false);
-                    task.setRecurrenceRule(null);
-                    changedFields.add("recurrence");
-                    if (task.getRecurrenceGroupId() != null) {
-                        taskRepository.cancelFutureOccurrences(task.getRecurrenceGroupId(), task.getId());
-                    }
-                }
-            } else {
-                boolean recChanged = false;
-                if (!task.isRecurring()) {
-                    task.setRecurring(true);
-                    recChanged = true;
-                }
-                if (task.getDueDate() == null && request.dueDate() == null) {
-                    throw new IllegalArgumentException("Recurring tasks must have a due date.");
-                }
-                if (task.getRecurrenceGroupId() == null) {
-                    task.setRecurrenceGroupId(UUID.randomUUID());
-                    recChanged = true;
-                }
-                if (recChanged) changedFields.add("recurrence");
-            }
-        }
-        if (task.isRecurring() && request.recurrenceRule() != null) {
-            if (!isValidRecurrenceRule(request.recurrenceRule())) {
-                throw new IllegalArgumentException("Invalid recurrence rule.");
-            }
-            if (!request.recurrenceRule().equals(task.getRecurrenceRule())) {
-                task.setRecurrenceRule(request.recurrenceRule());
-                changedFields.add("recurrenceRule");
-                if (task.getRecurrenceGroupId() != null) {
-                    taskRepository.cancelFutureOccurrences(task.getRecurrenceGroupId(), task.getId());
-                }
-            }
+        if (request.status() != TaskStatus.CANCELLED) {
+            updateRecurrence(task, request, changedFields);
         }
 
         boolean cancelled = false;
@@ -389,10 +352,8 @@ public class TaskServiceImpl implements TaskService {
             TaskStatus oldStatus = task.getStatus();
             applyStatusTransition(task, request.status(), callerId);
             cancelled = task.getStatus() == TaskStatus.CANCELLED;
-            if (request.status() == TaskStatus.COMPLETED && oldStatus != TaskStatus.COMPLETED) {
-                if (task.isRecurring() && task.getRecurrenceRule() != null) {
-                    handleRecurringTask(task);
-                }
+            if (request.status() == TaskStatus.COMPLETED && oldStatus != TaskStatus.COMPLETED && task.isRecurring()) {
+                handleRecurringTask(task);
             }
         }
 
@@ -430,6 +391,11 @@ public class TaskServiceImpl implements TaskService {
             task.setDueDate(request.dueDate());
         }
 
+        if (task.isRecurring()) {
+            configureRecurrence(task, task.getRecurrenceRule(), task.getRecurrenceTimeZone(),
+                    request.dueDate() != null,
+                    request.scheduledTime() != null || Boolean.TRUE.equals(request.clearScheduledTime()));
+        }
         Task saved = taskRepository.saveAndFlush(task);
         logActivity(saved, callerId, "RESCHEDULED", "Task rescheduled");
         broadcastTaskChange(saved, "TASK_UPDATED");
@@ -470,7 +436,7 @@ public class TaskServiceImpl implements TaskService {
 
         task.markAsCompleted();
 
-        if (task.isRecurring() && task.getRecurrenceRule() != null) {
+        if (task.isRecurring()) {
             handleRecurringTask(task);
         }
 
@@ -481,59 +447,130 @@ public class TaskServiceImpl implements TaskService {
         return TaskResponse.from(saved);
     }
 
-    private void handleRecurringTask(Task completedTask) {
-        try {
-            Instant nextDueDate = calculateNextOccurrence(completedTask.getDueDate(), completedTask.getRecurrenceRule());
-            if (nextDueDate != null) {
-                Task nextTask = new Task(
-                        completedTask.getTitle(),
-                        completedTask.getDescription(),
-                        completedTask.getCreator(),
-                        completedTask.getProject()
-                );
-                nextTask.setAssignee(completedTask.getAssignee());
-                nextTask.setDueDate(nextDueDate);
-                nextTask.setPriorityLevel(completedTask.getPriorityLevel());
-                nextTask.setRecurring(true);
-                nextTask.setRecurrenceRule(completedTask.getRecurrenceRule());
-                nextTask.setRecurrenceGroupId(completedTask.getRecurrenceGroupId());
-                nextTask.setEstimatedDurationMinutes(completedTask.getEstimatedDurationMinutes());
-
-                if (completedTask.getScheduledTime() != null) {
-                    Instant nextScheduled = calculateNextOccurrence(completedTask.getScheduledTime(), completedTask.getRecurrenceRule());
-                    nextTask.setScheduledTime(nextScheduled);
-                }
-
-                taskRepository.save(nextTask);
-                log.info("Generated recurring task {} from {}", nextTask.getId(), completedTask.getId());
-                broadcastTaskChange(nextTask, "TASK_CREATED");
+    private void updateRecurrence(Task task, UpdateTaskRequest request, List<String> changedFields) {
+        boolean enabled = request.isRecurring() == null ? task.isRecurring() : request.isRecurring();
+        if (!enabled) {
+            if (task.isRecurring()) {
+                cancelRecurrenceSiblings(task, false);
+                task.setRecurring(false);
+                task.setRecurrenceRule(null);
+                task.setRecurrenceGroupId(null);
+                task.setRecurrenceSchedule(null, null, null, null);
+                changedFields.add("recurrence");
             }
-        } catch (Exception e) {
-            log.error("Failed to generate recurring task: {}", e.getMessage());
+            return;
+        }
+
+        String rule = request.recurrenceRule() == null ? task.getRecurrenceRule() : request.recurrenceRule();
+        String zone = request.recurrenceTimeZone() == null ? task.getRecurrenceTimeZone() : request.recurrenceTimeZone();
+        boolean ruleChanged = !java.util.Objects.equals(rule, task.getRecurrenceRule());
+        boolean zoneChanged = !java.util.Objects.equals(zone, task.getRecurrenceTimeZone());
+        boolean enabledNow = !task.isRecurring();
+        configureRecurrence(task, rule, zone, enabledNow || zoneChanged || changedFields.contains("dueDate"),
+                enabledNow || zoneChanged || changedFields.contains("scheduledTime"));
+        if (ruleChanged || zoneChanged) cancelRecurrenceSiblings(task, false);
+        if (enabledNow || ruleChanged || zoneChanged) changedFields.add("recurrence");
+    }
+
+    private void configureRecurrence(Task task, String rule, String zoneId,
+                                     boolean resetDue, boolean resetScheduled) {
+        frequency(rule);
+        if (task.getDueDate() == null) {
+            throw new IllegalArgumentException("Recurring tasks must have a due date.");
+        }
+        ZoneId zone = recurrenceZone(zoneId);
+        ZonedDateTime due = task.getDueDate().atZone(zone);
+        Integer day = task.getRecurrenceLocalDay();
+        LocalTime dueTime = task.getRecurrenceDueTime();
+        LocalTime scheduled = task.getRecurrenceScheduledTime();
+        if (resetDue || day == null) day = due.getDayOfMonth();
+        if (resetDue || dueTime == null) dueTime = due.toLocalTime();
+        if (resetScheduled || scheduled == null) {
+            scheduled = task.getScheduledTime() == null ? null : task.getScheduledTime().atZone(zone).toLocalTime();
+        }
+        task.setRecurring(true);
+        task.setRecurrenceRule(rule);
+        if (task.getRecurrenceGroupId() == null) task.setRecurrenceGroupId(UUID.randomUUID());
+        task.setRecurrenceSchedule(zone.getId(), day, dueTime, scheduled);
+    }
+
+    private void cancelRecurrenceSiblings(Task task, boolean pendingOnly) {
+        if (task.getRecurrenceGroupId() != null) {
+            List<TaskStatus> statuses = pendingOnly ? List.of(TaskStatus.PENDING)
+                    : List.of(TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.REOPENED);
+            taskRepository.cancelOccurrences(task.getRecurrenceGroupId(), task.getId(), statuses);
         }
     }
 
-    private Instant calculateNextOccurrence(Instant current, String rule) {
-        if (current == null || rule == null) return null;
-        String normalized = rule.trim().toUpperCase().replace("FREQ=", "");
-        ZonedDateTime zdt = current.atZone(ZoneOffset.UTC);
+    private void handleRecurringTask(Task completed) {
+        configureRecurrence(completed, completed.getRecurrenceRule(), completed.getRecurrenceTimeZone(), false, false);
+        ZoneId zone = recurrenceZone(completed.getRecurrenceTimeZone());
+        LocalDate dueDate = completed.getDueDate().atZone(zone).toLocalDate();
+        ZonedDateTime nextDue = frequency(completed.getRecurrenceRule()).next(
+                dueDate, completed.getRecurrenceLocalDay(), completed.getRecurrenceDueTime(), zone, Instant.now());
 
-        do {
-            zdt = switch (normalized) {
-                case "DAILY"   -> zdt.plusDays(1);
-                case "WEEKLY"  -> zdt.plusWeeks(1);
-                case "MONTHLY" -> zdt.plusMonths(1);
-                default        -> null;
-            };
-        } while (zdt != null && zdt.toInstant().isBefore(Instant.now()));
+        Task next = new Task(completed.getTitle(), completed.getDescription(), completed.getCreator(), completed.getProject());
+        next.setAssignee(completed.getAssignee());
+        next.setDueDate(nextDue.toInstant());
+        next.setPriorityLevel(completed.getPriorityLevel());
+        next.setEstimatedDurationMinutes(completed.getEstimatedDurationMinutes());
+        next.setRecurring(true);
+        next.setRecurrenceRule(completed.getRecurrenceRule());
+        next.setRecurrenceGroupId(completed.getRecurrenceGroupId());
+        next.setRecurrenceSchedule(completed.getRecurrenceTimeZone(), completed.getRecurrenceLocalDay(),
+                completed.getRecurrenceDueTime(), completed.getRecurrenceScheduledTime());
+        if (completed.getScheduledTime() != null) {
+            long offset = ChronoUnit.DAYS.between(dueDate, completed.getScheduledTime().atZone(zone).toLocalDate());
+            next.setScheduledTime(nextDue.toLocalDate().plusDays(offset)
+                    .atTime(completed.getRecurrenceScheduledTime()).atZone(zone).toInstant());
+        }
 
-        return zdt != null ? zdt.toInstant() : null;
+        taskRepository.save(next);
+        broadcastTaskChange(next, "TASK_CREATED");
     }
 
-    private boolean isValidRecurrenceRule(String rule) {
-        if (rule == null) return false;
-        String normalized = rule.trim().toUpperCase().replace("FREQ=", "");
-        return "DAILY".equals(normalized) || "WEEKLY".equals(normalized) || "MONTHLY".equals(normalized);
+    private static ZoneId recurrenceZone(String value) {
+        try {
+            return value == null ? ZoneId.of("UTC") : ZoneId.of(value);
+        } catch (DateTimeException e) {
+            throw new IllegalArgumentException("Invalid recurrence time zone.");
+        }
+    }
+
+    private static RecurrenceFrequency frequency(String rule) {
+        if (rule == null) throw new IllegalArgumentException("Recurring tasks must have a recurrence rule.");
+        return switch (rule.trim().toUpperCase(Locale.ROOT)) {
+            case "DAILY", "FREQ=DAILY" -> RecurrenceFrequency.DAILY;
+            case "WEEKLY", "FREQ=WEEKLY" -> RecurrenceFrequency.WEEKLY;
+            case "MONTHLY", "FREQ=MONTHLY" -> RecurrenceFrequency.MONTHLY;
+            default -> throw new IllegalArgumentException("Invalid recurrence rule.");
+        };
+    }
+
+    private enum RecurrenceFrequency {
+        DAILY(ChronoUnit.DAYS), WEEKLY(ChronoUnit.WEEKS), MONTHLY(ChronoUnit.MONTHS);
+
+        private final ChronoUnit period;
+
+        RecurrenceFrequency(ChronoUnit period) {
+            this.period = period;
+        }
+
+        ZonedDateTime next(LocalDate from, int day, LocalTime time, ZoneId zone, Instant now) {
+            LocalDate today = now.atZone(zone).toLocalDate();
+            long steps = this == MONTHLY
+                    ? ChronoUnit.MONTHS.between(YearMonth.from(from), YearMonth.from(today))
+                    : period.between(from, today);
+            steps = Math.max(1, steps);
+            ZonedDateTime candidate = at(from, steps, day, time, zone);
+            return candidate.toInstant().isAfter(now) ? candidate : at(from, steps + 1, day, time, zone);
+        }
+
+        private ZonedDateTime at(LocalDate from, long steps, int day, LocalTime time, ZoneId zone) {
+            LocalDate target = from.plus(steps, period);
+            if (this == MONTHLY) target = target.withDayOfMonth(Math.min(day, target.lengthOfMonth()));
+            return target.atTime(time).atZone(zone);
+        }
     }
 
     @Override
@@ -555,9 +592,7 @@ public class TaskServiceImpl implements TaskService {
 
     private void reopenCompletedTask(Task task) {
         task.markAsReopened();
-        if (task.getRecurrenceGroupId() != null) {
-            taskRepository.cancelFutureOccurrences(task.getRecurrenceGroupId(), task.getId());
-        }
+        cancelRecurrenceSiblings(task, true);
     }
 
     @Override
@@ -583,11 +618,8 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     public TaskResponse deleteTask(UUID callerId, UUID taskId) {
         Task task = findTaskForWriteOrThrow(callerId, taskId);
-        task.setStatus(TaskStatus.CANCELLED);
-        if (task.getRecurrenceGroupId() != null) {
-            taskRepository.cancelFutureOccurrences(task.getRecurrenceGroupId(), task.getId());
-        }
-        Task saved = taskRepository.save(task);
+        applyStatusTransition(task, TaskStatus.CANCELLED, callerId);
+        Task saved = taskRepository.saveAndFlush(task);
         logActivity(saved, callerId, "DELETED", "Task deleted");
         log.info("Task {} soft-deleted (CANCELLED) by user {}", taskId, callerId);
         broadcastTaskChange(saved, "TASK_DELETED");
@@ -741,7 +773,10 @@ public class TaskServiceImpl implements TaskService {
      */
     private void applyStatusTransition(Task task, TaskStatus target, UUID callerId) {
         TaskStatus current = task.getStatus();
-        if (current == target) return;
+        if (current == target) {
+            if (target == TaskStatus.CANCELLED) cancelRecurrenceSiblings(task, false);
+            return;
+        }
 
         if (current == TaskStatus.CANCELLED) {
             throw new IllegalStateException("Cancelled tasks cannot be modified.");
@@ -762,7 +797,10 @@ public class TaskServiceImpl implements TaskService {
                 }
                 reopenCompletedTask(task);
             }
-            case CANCELLED   -> task.setStatus(TaskStatus.CANCELLED);
+            case CANCELLED   -> {
+                task.setStatus(TaskStatus.CANCELLED);
+                cancelRecurrenceSiblings(task, false);
+            }
             case PENDING     -> task.setStatus(TaskStatus.PENDING);
         }
         logActivity(task, callerId, "STATUS_CHANGED", "Status changed to " + target.name());

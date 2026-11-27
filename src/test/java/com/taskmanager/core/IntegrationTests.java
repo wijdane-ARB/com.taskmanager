@@ -171,7 +171,7 @@ public class IntegrationTests extends DisposableInfrastructure {
         UUID projectId = UUID.fromString(p1.jsonPath().getString("data.id"));
 
         // 1. Create a task in team 1
-        CreateTaskRequest createReq = new CreateTaskRequest("Task 1", "Desc", projectId, user1Id, null, null, PriorityLevel.NORMAL, null, false, null);
+        CreateTaskRequest createReq = new CreateTaskRequest("Task 1", "Desc", projectId, user1Id, null, null, PriorityLevel.NORMAL, null, false, null, null);
         Response taskRes = given().header("Authorization", "Bearer " + user1Token)
                 .contentType(ContentType.JSON)
                 .body(createReq)
@@ -186,7 +186,7 @@ public class IntegrationTests extends DisposableInfrastructure {
                 .then().statusCode(404);
 
         // 3. Status transitions
-        UpdateTaskRequest completeReq = new UpdateTaskRequest(null, null, null, null, null, null, null, TaskStatus.COMPLETED, null, null, null, v);
+        UpdateTaskRequest completeReq = new UpdateTaskRequest(null, null, null, null, null, null, null, TaskStatus.COMPLETED, null, null, null, null, v);
         Response statRes1 = given().header("Authorization", "Bearer " + user1Token)
                 .contentType(ContentType.JSON).body(completeReq)
                 .when().patch("/api/v1/tasks/" + taskId);
@@ -194,7 +194,7 @@ public class IntegrationTests extends DisposableInfrastructure {
         v = statRes1.jsonPath().getLong("data.version");
 
         // Invalid: COMPLETED -> PENDING
-        UpdateTaskRequest pendingReq = new UpdateTaskRequest(null, null, null, null, null, null, null, TaskStatus.PENDING, null, null, null, v);
+        UpdateTaskRequest pendingReq = new UpdateTaskRequest(null, null, null, null, null, null, null, TaskStatus.PENDING, null, null, null, null, v);
         given().header("Authorization", "Bearer " + user1Token)
                 .contentType(ContentType.JSON).body(pendingReq)
                 .when().patch("/api/v1/tasks/" + taskId)
@@ -207,7 +207,7 @@ public class IntegrationTests extends DisposableInfrastructure {
         v = reopenRes.jsonPath().getLong("data.version");
 
         // 4. Optimistic locking: PATCH with stale version -> 409
-        UpdateTaskRequest staleReq = new UpdateTaskRequest("Stale Edit", null, null, null, null, null, null, null, null, null, null, v - 1);
+        UpdateTaskRequest staleReq = new UpdateTaskRequest("Stale Edit", null, null, null, null, null, null, null, null, null, null, null, v - 1);
         given().header("Authorization", "Bearer " + user1Token)
                 .contentType(ContentType.JSON).body(staleReq)
                 .when().patch("/api/v1/tasks/" + taskId)
@@ -224,7 +224,7 @@ public class IntegrationTests extends DisposableInfrastructure {
         UUID projectId = UUID.fromString(p1.jsonPath().getString("data.id"));
 
         // 1. Recurring complete creates next, delete cancels group
-        CreateTaskRequest recReq = new CreateTaskRequest("Rec Task", null, projectId, user1Id, Instant.now(), null, PriorityLevel.NORMAL, null, true, "DAILY");
+        CreateTaskRequest recReq = new CreateTaskRequest("Rec Task", null, projectId, user1Id, Instant.now(), null, PriorityLevel.NORMAL, null, true, "DAILY", null);
         Response recRes = given().header("Authorization", "Bearer " + user1Token)
                 .contentType(ContentType.JSON).body(recReq)
                 .when().post("/api/v1/tasks");
@@ -254,7 +254,7 @@ public class IntegrationTests extends DisposableInfrastructure {
                 .then().statusCode(200);
         
         // 2. Calendar range & reschedule
-        CreateTaskRequest calReq = new CreateTaskRequest("Cal Task", null, projectId, user1Id, Instant.parse("2026-10-15T10:00:00Z"), null, PriorityLevel.NORMAL, null, false, null);
+        CreateTaskRequest calReq = new CreateTaskRequest("Cal Task", null, projectId, user1Id, Instant.parse("2026-10-15T10:00:00Z"), null, PriorityLevel.NORMAL, null, false, null, null);
         Response calRes = given().header("Authorization", "Bearer " + user1Token)
                 .contentType(ContentType.JSON).body(calReq)
                 .when().post("/api/v1/tasks");
