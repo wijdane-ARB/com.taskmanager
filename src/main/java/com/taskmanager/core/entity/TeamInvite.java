@@ -35,15 +35,19 @@ public class TeamInvite {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "expires_at", nullable = false, updatable = false)
+    private Instant expiresAt;
+
     @Column(name = "responded_at")
     private Instant respondedAt;
 
     protected TeamInvite() {}
 
-    public TeamInvite(Team team, String invitedEmail, User invitedBy) {
+    public TeamInvite(Team team, String invitedEmail, User invitedBy, Instant expiresAt) {
         this.team = team;
         this.invitedEmail = invitedEmail;
         this.invitedBy = invitedBy;
+        this.expiresAt = expiresAt;
     }
 
     public void accept() { this.status = InviteStatus.ACCEPTED; this.respondedAt = Instant.now(); }
@@ -55,5 +59,6 @@ public class TeamInvite {
     public User getInvitedBy() { return invitedBy; }
     public InviteStatus getStatus() { return status; }
     public Instant getCreatedAt() { return createdAt; }
+    public Instant getExpiresAt() { return expiresAt; }
     public Instant getRespondedAt() { return respondedAt; }
 }

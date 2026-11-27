@@ -24,6 +24,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+import java.time.Duration;
+import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -206,8 +209,15 @@ public class TeamServiceImpl implements TeamService {
     @Override
     @Transactional
     public TeamInviteResponse inviteMember(UUID inviterId, UUID teamId, TeamInviteRequest request) {
-        String email = request.email().trim().toLowerCase();
-        Team team = findTeamWithAccessOrThrow(teamId, inviterId);
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        if (!hasTeamAccess(teamId, inviterId)) throw new ResourceNotFoundException("Team not found.");
+        Team team = teamRepository.findByIdForUpdate(teamId)
+                .orElseThrow(() -> new ResourceNotFoundException("Team not found."));
+        if (!team.getOwner().getId().equals(inviterId)) {
+            throw new ForbiddenException("Only the team owner can invite members.");
+        }
+        Instant now = Instant.now();
+        teamInviteRepository.expirePending(teamId, email, now);
         
         // Strip carriage returns/newlines to prevent SMTP header injection
         String cleanTeamName = team.getName().replaceAll("[\\r\\n]", "");
@@ -228,7 +238,7 @@ public class TeamServiceImpl implements TeamService {
                     throw new IllegalStateException("An invite is already pending for this email.");
                 });
 
-        TeamInvite invite = new TeamInvite(team, email, inviter);
+        TeamInvite invite = new TeamInvite(team, email, inviter, now.plus(Duration.ofDays(7)));
         TeamInvite saved = teamInviteRepository.saveAndFlush(invite);
 
         log.info("Team {} invite sent to {} by user {}", teamId, email, inviterId);
@@ -253,7 +263,7 @@ public class TeamServiceImpl implements TeamService {
     public List<TeamInviteResponse> getMyPendingInvites(UUID userId) {
         User user = findUserOrThrow(userId);
         return teamInviteRepository
-                .findByInvitedEmailIgnoreCaseAndStatus(user.getEmail(), InviteStatus.PENDING)
+                .findByInvitedEmailIgnoreCaseAndStatusAndExpiresAtAfter(user.getEmail(), InviteStatus.PENDING, Instant.now())
                 .stream()
                 .map(TeamInviteResponse::from)
                 .toList();
@@ -267,8 +277,8 @@ public class TeamServiceImpl implements TeamService {
 
         validateInviteBelongsToCaller(invite, user);
 
-        if (invite.getStatus() != InviteStatus.PENDING) {
-            throw new IllegalStateException("This invite has already been " + invite.getStatus().name().toLowerCase() + ".");
+        if (invite.getStatus() != InviteStatus.PENDING || !Instant.now().isBefore(invite.getExpiresAt())) {
+            throw new IllegalStateException("This invite is no longer pending.");
         }
 
         Team team = invite.getTeam();
@@ -302,8 +312,8 @@ public class TeamServiceImpl implements TeamService {
 
         validateInviteBelongsToCaller(invite, user);
 
-        if (invite.getStatus() != InviteStatus.PENDING) {
-            throw new IllegalStateException("This invite has already been " + invite.getStatus().name().toLowerCase() + ".");
+        if (invite.getStatus() != InviteStatus.PENDING || !Instant.now().isBefore(invite.getExpiresAt())) {
+            throw new IllegalStateException("This invite is no longer pending.");
         }
 
         invite.decline();
@@ -377,7 +387,11 @@ public class TeamServiceImpl implements TeamService {
     }
 
     private TeamInvite findInviteOrThrow(UUID inviteId) {
-        return teamInviteRepository.findById(inviteId)
+        UUID teamId = teamInviteRepository.findTeamId(inviteId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invite not found."));
+        teamRepository.findByIdForUpdate(teamId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invite not found."));
+        return teamInviteRepository.findByIdForUpdate(inviteId)
                 .orElseThrow(() -> new ResourceNotFoundException("Invite not found."));
     }
 }
