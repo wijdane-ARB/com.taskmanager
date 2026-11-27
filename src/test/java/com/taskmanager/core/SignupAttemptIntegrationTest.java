@@ -1,0 +1,290 @@
+package com.taskmanager.core;
+
+import com.taskmanager.core.controller.AuthController;
+import com.taskmanager.core.dto.request.LoginRequest;
+import com.taskmanager.core.dto.request.RegisterRequest;
+import com.taskmanager.core.dto.request.VerifyEmailRequest;
+import com.taskmanager.core.event.SendEmailEvent;
+import com.taskmanager.core.exception.GlobalExceptionHandler;
+import com.taskmanager.core.exception.InvalidCodeException;
+import com.taskmanager.core.exception.UnauthorizedAccessException;
+import com.taskmanager.core.repository.SignupAttemptRepository;
+import com.taskmanager.core.repository.UserRepository;
+import com.taskmanager.core.security.JwtService;
+import com.taskmanager.core.service.AuthService;
+import com.taskmanager.core.service.EmailService;
+import io.github.bucket4j.redis.lettuce.cas.LettuceBasedProxyManager;
+import io.restassured.path.json.JsonPath;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.event.EventListener;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup;
+
+@SpringBootTest
+class SignupAttemptIntegrationTest extends DisposableInfrastructure {
+
+    private static final String PASSWORD = "Original@Password123";
+    private static final String NEW_PASSWORD = "New@Password456";
+    private static final String REGISTER = "/api/v1/auth/register";
+    private static final String VERIFY = "/api/v1/auth/verify-email";
+    private static final String RESEND = "/api/v1/auth/resend-verification";
+
+    @Autowired private AuthController controller;
+    @Autowired private AuthService authService;
+    @Autowired private UserRepository users;
+    @Autowired private SignupAttemptRepository attempts;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private PasswordEncoder passwords;
+    @Autowired private MailCapture mail;
+    @MockitoBean private EmailService emailService;
+    @MockitoBean private LettuceBasedProxyManager<byte[]> proxyManager;
+    @MockitoSpyBean private JwtService jwtService;
+
+    private final ObjectMapper json = new ObjectMapper();
+    private MockMvc mvc;
+
+    @BeforeEach
+    void setup() {
+        mvc = standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler()).build();
+    }
+
+    @Test
+    void resendRotatesOnlyItsAttemptAndVerificationActivatesThatAttemptsCredentials() throws Exception {
+        String email = newAddress();
+        UUID first = register(email, "First Signup", PASSWORD);
+        String oldCode = mail.code(email);
+        UUID second = register(email, "Second Signup", NEW_PASSWORD);
+        assertThat(second).isNotEqualTo(first);
+        assertThat(users.findByEmail(email)).isEmpty();
+
+        String secondCode = mail.code(email);
+        if (secondCode.equals(oldCode)) {
+            resend(email, second).andExpect(status().isOk());
+            secondCode = mail.code(email);
+        }
+        resend(newAddress(), first).andExpect(status().isOk());
+        assertThat(mail.code(email)).isEqualTo(secondCode);
+        verify(email, second, oldCode).andExpect(status().isBadRequest());
+
+        resend(email, first).andExpect(status().isOk());
+        String replacement = mail.code(email);
+        assertThat(replacement).isNotEqualTo(oldCode);
+        verify(email, first, oldCode).andExpect(status().isBadRequest());
+        verify(newAddress(), first, replacement).andExpect(status().isBadRequest());
+        verify(email, first, replacement).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.displayName").value("First Signup"));
+
+        var saved = users.findByEmail(email).orElseThrow();
+        assertThat(saved.isEmailVerified()).isTrue();
+        assertThat(passwords.matches(PASSWORD, saved.getPasswordHash())).isTrue();
+        assertThat(passwords.matches(NEW_PASSWORD, saved.getPasswordHash())).isFalse();
+        assertThat(attempts.findById(first)).isEmpty();
+        verify(email, second, secondCode).andExpect(status().isBadRequest());
+        assertThat(users.findByEmail(email).orElseThrow().getDisplayName()).isEqualTo("First Signup");
+    }
+
+    @Test
+    void competingVerificationsOfTheSameAttemptIssueExactlyOneSession() throws Exception {
+        String email = newAddress();
+        UUID attempt = register(email, "Concurrent Signup", PASSWORD);
+        var request = new VerifyEmailRequest(email, attempt, mail.code(email));
+        assertThat(verifyConcurrently(request, request)).containsExactlyInAnyOrder(true, false);
+        var user = users.findByEmail(email).orElseThrow();
+        assertThat(sessionCount(user.getId())).isEqualTo(1);
+        assertThat(attempts.findById(attempt)).isEmpty();
+        verify(email, attempt, request.code()).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void differentAttemptsForOneAddressCannotBothActivate() throws Exception {
+        String email = newAddress();
+        UUID first = register(email, "First Signup", PASSWORD);
+        var firstRequest = new VerifyEmailRequest(email, first, mail.code(email));
+        UUID second = register(email, "Second Signup", NEW_PASSWORD);
+        var secondRequest = new VerifyEmailRequest(email, second, mail.code(email));
+
+        var results = verifyConcurrently(firstRequest, secondRequest);
+        assertThat(results).containsExactlyInAnyOrder(true, false);
+        var user = users.findByEmail(email).orElseThrow();
+        assertThat(passwords.matches(results.getFirst() ? PASSWORD : NEW_PASSWORD,
+                user.getPasswordHash())).isTrue();
+        assertThat(sessionCount(user.getId())).isEqualTo(1);
+    }
+
+    @Test
+    void existingVerifiedAddressGetsTheSameRegistrationResponseWithoutChanges() throws Exception {
+        String email = newAddress();
+        UUID userId = seedUser(email, true);
+        var initial = users.findById(userId).orElseThrow();
+        JsonPath first = registration(newAddress(), "New Signup", NEW_PASSWORD);
+        JsonPath existing = registration(email, "Different Name", NEW_PASSWORD);
+        UUID opaque = UUID.fromString(existing.getString("data.attemptId"));
+
+        assertThat(existing.getString("message")).isEqualTo(first.getString("message"));
+        assertThat(existing.<String, Object>getMap("data").keySet()).containsExactlyInAnyOrder("attemptId", "email", "userId", "emailVerified");
+        assertThat(existing.getBoolean("data.emailVerified")).isFalse();
+        assertThat(existing.getString("data.userId")).isEqualTo(opaque.toString());
+        assertThat(attempts.findById(opaque)).isEmpty();
+        resend(email, opaque).andExpect(status().isOk());
+        assertThat(mail.code(email)).isNull();
+        var stillVerified = users.findById(userId).orElseThrow();
+        assertThat(stillVerified.isEmailVerified()).isTrue();
+        assertThat(stillVerified.getDisplayName()).isEqualTo(initial.getDisplayName());
+        assertThat(stillVerified.getPasswordHash()).isEqualTo(initial.getPasswordHash());
+        assertThat(authService.login(new LoginRequest(email, PASSWORD), "test").userId()).isEqualTo(userId);
+    }
+
+    @Test
+    void legacySignupRequiresANewAttempt() throws Exception {
+        String email = newAddress();
+        UUID userId = seedUser(email, false);
+        jdbc.update("""
+                INSERT INTO verification_codes (id, user_id, code, type, expires_at, created_at)
+                VALUES (?, ?, ?, 'EMAIL_VERIFICATION', NOW() + INTERVAL '5 minutes', NOW())
+                """, UUID.randomUUID(), userId, "123456");
+
+        send(VERIFY, Map.of("email", email, "code", "123456")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.attemptId").exists());
+        send(RESEND, Map.of("email", email)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.attemptId").exists());
+        resend(email, UUID.randomUUID()).andExpect(status().isOk());
+        assertThat(mail.code(email)).isNull();
+
+        UUID attempt = register(email, "Restarted Signup", NEW_PASSWORD);
+        assertThat(users.findById(userId).orElseThrow().isEmailVerified()).isFalse();
+        verify(email, attempt, mail.code(email)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.userId").value(userId.toString()));
+        assertThatThrownBy(() -> authService.login(new LoginRequest(email, PASSWORD), "test"))
+                .isInstanceOf(UnauthorizedAccessException.class);
+        assertThat(authService.login(new LoginRequest(email, NEW_PASSWORD), "test").userId()).isEqualTo(userId);
+    }
+
+    @Test
+    void failureToIssueSessionRollsBackActivationAndChallengeConsumption() throws Exception {
+        String email = newAddress();
+        UUID attempt = register(email, "Rollback Signup", PASSWORD);
+        var request = new VerifyEmailRequest(email, attempt, mail.code(email));
+        doThrow(new IllegalStateException("Test token issuance failure")).doCallRealMethod()
+                .when(jwtService).generateAccessToken(any(UUID.class));
+
+        assertThatThrownBy(() -> authService.verifyEmail(request, "test")).isInstanceOf(IllegalStateException.class);
+        assertThat(users.findByEmail(email)).isEmpty();
+        assertThat(attempts.findById(attempt)).isPresent();
+        assertThat(authService.verifyEmail(request, "test").accessToken()).isNotBlank();
+        assertThat(attempts.findById(attempt)).isEmpty();
+    }
+
+    private List<Boolean> verifyConcurrently(VerifyEmailRequest first, VerifyEmailRequest second) throws Exception {
+        return concurrently(() -> tryVerify(first), () -> tryVerify(second));
+    }
+
+    private List<Boolean> concurrently(Supplier<Boolean> first, Supplier<Boolean> second) throws Exception {
+        var ready = new CountDownLatch(2);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var a = executor.submit(() -> runWhenReady(first, ready));
+            var b = executor.submit(() -> runWhenReady(second, ready));
+            return List.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private boolean runWhenReady(Supplier<Boolean> action, CountDownLatch ready) throws InterruptedException {
+        ready.countDown();
+        assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+        return action.get();
+    }
+
+    private boolean tryVerify(VerifyEmailRequest request) {
+        try {
+            authService.verifyEmail(request, "test");
+            return true;
+        } catch (InvalidCodeException e) {
+            return false;
+        }
+    }
+
+    private UUID seedUser(String email, boolean verified) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO users (id, display_name, email, password_hash, email_verified, created_at, updated_at)
+                VALUES (?, 'Existing User', ?, ?, ?, NOW(), NOW())
+                """, id, email, passwords.encode(PASSWORD), verified);
+        return id;
+    }
+
+    private int sessionCount(UUID userId) {
+        return jdbc.queryForObject("SELECT count(*) FROM refresh_tokens WHERE user_id = ?", Integer.class, userId);
+    }
+
+    private String newAddress() {
+        return UUID.randomUUID() + "@example.com";
+    }
+
+    private UUID register(String email, String name, String password) throws Exception {
+        return UUID.fromString(registration(email, name, password).getString("data.attemptId"));
+    }
+
+    private JsonPath registration(String email, String name, String password) throws Exception {
+        return new JsonPath(send(REGISTER, new RegisterRequest(name, email, password))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+    }
+
+    private ResultActions verify(String email, UUID id, String code) throws Exception {
+        return send(VERIFY, new VerifyEmailRequest(email, id, code));
+    }
+
+    private ResultActions resend(String email, UUID id) throws Exception {
+        return send(RESEND, Map.of("email", email, "attemptId", id));
+    }
+
+    private ResultActions send(String path, Object body) throws Exception {
+        return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class MailConfig {
+        @Bean MailCapture signupMailCapture() { return new MailCapture(); }
+    }
+
+    static class MailCapture {
+        private final Map<String, String> codes = new ConcurrentHashMap<>();
+
+        @EventListener
+        void capture(SendEmailEvent event) {
+            if (event.type() == SendEmailEvent.EmailType.VERIFICATION_CODE
+                    || event.type() == SendEmailEvent.EmailType.PASSWORD_RESET_CODE) {
+                codes.put(event.toEmail(), event.extra());
+            }
+        }
+
+        String code(String email) { return codes.get(email); }
+    }
+}

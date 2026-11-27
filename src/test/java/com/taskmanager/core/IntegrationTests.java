@@ -4,7 +4,8 @@ import com.taskmanager.core.dto.request.*;
 import com.taskmanager.core.dto.response.*;
 import com.taskmanager.core.enums.PriorityLevel;
 import com.taskmanager.core.enums.TaskStatus;
-import com.taskmanager.core.enums.VerificationCodeType;
+import com.taskmanager.core.service.EmailService;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
 import io.restassured.response.Response;
@@ -17,12 +18,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Instant;
 import java.util.List;
@@ -34,19 +29,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-public class IntegrationTests {
+public class IntegrationTests extends DisposableInfrastructure {
 
     @LocalServerPort
     private int port;
-
-    @Autowired
-    private io.lettuce.core.RedisClient redisClient;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
     @org.springframework.beans.factory.annotation.Value("${app.security.code-hmac-secret}")
     private String codeHmacSecret;
+
+    @MockitoBean
+    private EmailService emailService;
 
     private static String user1Token;
     private static String user2Token;
@@ -56,12 +51,15 @@ public class IntegrationTests {
     @BeforeEach
     public void setUp() throws Exception {
         RestAssured.port = port;
-        try {
-            redisClient.connect().sync().flushall();
-        } catch (Exception ignored) {}
+        var client = io.lettuce.core.RedisClient.create(redisUrl());
+        try (var connection = client.connect()) {
+            connection.sync().flushdb();
+        } finally {
+            client.shutdown();
+        }
     }
 
-    private String getRawCodeForUser(String email, VerificationCodeType type) {
+    private String setSignupTestCode(UUID attemptId) {
         // Manually overwrite the hash in DB with the hash of "123456" for testing
         String testCode = "123456";
         String testHash;
@@ -69,15 +67,13 @@ public class IntegrationTests {
             javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
             mac.init(new javax.crypto.spec.SecretKeySpec(codeHmacSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256"));
             
-            // We need userId to generate the hash. Use UUID.class to prevent Postgres type mapping errors.
-            UUID userId = jdbcTemplate.queryForObject("SELECT id FROM users WHERE email = ?", UUID.class, email);
-            String message = userId.toString() + ":" + type.name() + ":" + testCode;
+            String message = attemptId + ":SIGNUP:" + testCode;
             byte[] hash = mac.doFinal(message.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
             for (byte b : hash) sb.append(String.format("%02x", b));
             testHash = sb.toString();
             
-            jdbcTemplate.update("UPDATE verification_codes SET code = ? WHERE user_id = ? AND type = ?", testHash, userId, type.name());
+            jdbcTemplate.update("UPDATE signup_attempts SET code_hash = ? WHERE id = ?", testHash, attemptId);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -87,21 +83,18 @@ public class IntegrationTests {
     @Test
     @Order(1)
     void authFlow_and_RegisterOverUnverified() {
-        jdbcTemplate.execute("TRUNCATE TABLE users CASCADE");
-
         // 1. Register unverified user
         RegisterRequest reg1 = new RegisterRequest("User One", "user1@test.com", "Password@123!");
         given().contentType(ContentType.JSON).body(reg1).when().post("/api/v1/auth/register")
                 .then().statusCode(201);
         
-        // 2. Register over unverified email
+        // 2. Start a second signup attempt for the same address.
         RegisterRequest reg2 = new RegisterRequest("User One Replaced", "user1@test.com", "NewPassword@123!");
-        given().contentType(ContentType.JSON).body(reg2).when().post("/api/v1/auth/register")
-                .then().statusCode(201);
+        UUID attemptId = register(reg2);
 
-        // 3. Verify
-        String code = getRawCodeForUser("user1@test.com", VerificationCodeType.EMAIL_VERIFICATION);
-        VerifyEmailRequest ver = new VerifyEmailRequest("user1@test.com", code);
+        // 3. Verify the second attempt.
+        String code = setSignupTestCode(attemptId);
+        VerifyEmailRequest ver = new VerifyEmailRequest("user1@test.com", attemptId, code);
         Response r3 = given().contentType(ContentType.JSON).body(ver).when().post("/api/v1/auth/verify-email");
         r3.then().statusCode(200);
         
@@ -110,9 +103,11 @@ public class IntegrationTests {
         String refreshToken1 = r3.jsonPath().getString("data.refreshToken");
 
         // Register user2
-        given().contentType(ContentType.JSON).body(new RegisterRequest("User Two", "user2@test.com", "Password@123!")).when().post("/api/v1/auth/register").then().statusCode(201);
-        String code2 = getRawCodeForUser("user2@test.com", VerificationCodeType.EMAIL_VERIFICATION);
-        Response rUser2 = given().contentType(ContentType.JSON).body(new VerifyEmailRequest("user2@test.com", code2)).when().post("/api/v1/auth/verify-email");
+        UUID attemptId2 = register(new RegisterRequest("User Two", "user2@test.com", "Password@123!"));
+        String code2 = setSignupTestCode(attemptId2);
+        Response rUser2 = given().contentType(ContentType.JSON)
+                .body(new VerifyEmailRequest("user2@test.com", attemptId2, code2))
+                .when().post("/api/v1/auth/verify-email");
         rUser2.then().statusCode(200);
         user2Token = rUser2.jsonPath().getString("data.accessToken");
 
@@ -138,6 +133,12 @@ public class IntegrationTests {
         Response r7 = given().contentType(ContentType.JSON).body(new LoginRequest("user1@test.com", "NewPassword@123!")).when().post("/api/v1/auth/login");
         r7.then().statusCode(200);
         user1Token = r7.jsonPath().getString("data.accessToken");
+    }
+
+    private UUID register(RegisterRequest request) {
+        return UUID.fromString(given().contentType(ContentType.JSON).body(request)
+                .when().post("/api/v1/auth/register").then().statusCode(201)
+                .extract().jsonPath().getString("data.attemptId"));
     }
 
     @Test

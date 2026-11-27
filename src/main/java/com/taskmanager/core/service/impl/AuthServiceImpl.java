@@ -6,12 +6,15 @@ import com.taskmanager.core.dto.request.*;
 import com.taskmanager.core.dto.response.AuthResponse;
 import com.taskmanager.core.dto.response.RegisterResponse;
 import com.taskmanager.core.entity.RefreshToken;
+import com.taskmanager.core.entity.SignupAttempt;
 import com.taskmanager.core.entity.User;
 import com.taskmanager.core.entity.VerificationCode;
 import com.taskmanager.core.enums.VerificationCodeType;
+import com.taskmanager.core.event.SendEmailEvent;
 import com.taskmanager.core.exception.InvalidCodeException;
 import com.taskmanager.core.exception.UnauthorizedAccessException;
 import com.taskmanager.core.repository.RefreshTokenRepository;
+import com.taskmanager.core.repository.SignupAttemptRepository;
 import com.taskmanager.core.repository.UserRepository;
 import com.taskmanager.core.repository.VerificationCodeRepository;
 import com.taskmanager.core.security.JwtService;
@@ -29,40 +32,18 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.Duration;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 
-/**
- * Changes in this version:
- *
- * SECURITY (account pre-hijack): register() used to reject any email that
- * already existed. An attacker could register a victim's email with their own
- * password; the victim then "verified" via resend and got an account that
- * still had the attacker's password. Now, registering over an UNVERIFIED
- * account overwrites its display name and password hash and sends a fresh
- * code, so whoever proves control of the inbox owns the password they chose
- * last. Verified accounts are still rejected.
- *
- * SECURITY (code storage): 6-digit codes were stored as plain SHA-256, i.e.
- * 10^6 possibilities that anyone with a DB dump can brute-force in
- * milliseconds. They are now HMAC-SHA256(serverSecret, userId:type:code),
- * so a DB leak alone is not enough. NOTE: codes issued before this deploy
- * stop working (15-minute lifetime) — users just request a new one.
- *
- * Refresh tokens still use plain SHA-256 via hashToken(): they are 122-bit
- * random UUIDs, so unsalted hashing is fine there.
- *
- * Google login: null/blank "name" now falls back to the email local-part
- * (a null name failed entity validation), and the catch-all around the whole
- * method no longer converts our own exceptions/DB errors into a misleading
- * "Google authentication failed" 401 — only token verification failures do.
- */
 @Service
 @Transactional(readOnly = true)
 public class AuthServiceImpl implements AuthService {
 
     private static final Logger log = LoggerFactory.getLogger(AuthServiceImpl.class);
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Duration SIGNUP_LIFETIME = Duration.ofHours(24);
 
     @Value("${jwt.refresh-token-expiry-days:30}")
     private long refreshTokenExpiryDays;
@@ -79,6 +60,7 @@ public class AuthServiceImpl implements AuthService {
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final VerificationCodeRepository verificationCodeRepository;
+    private final SignupAttemptRepository signupAttemptRepository;
     private final JwtService jwtService;
     private final PasswordEncoder passwordEncoder;
     private final TeamService teamService;
@@ -90,6 +72,7 @@ public class AuthServiceImpl implements AuthService {
             UserRepository userRepository,
             RefreshTokenRepository refreshTokenRepository,
             VerificationCodeRepository verificationCodeRepository,
+            SignupAttemptRepository signupAttemptRepository,
             JwtService jwtService,
             PasswordEncoder passwordEncoder,
             TeamService teamService,
@@ -99,6 +82,7 @@ public class AuthServiceImpl implements AuthService {
         this.userRepository             = userRepository;
         this.refreshTokenRepository     = refreshTokenRepository;
         this.verificationCodeRepository = verificationCodeRepository;
+        this.signupAttemptRepository = signupAttemptRepository;
         this.jwtService                 = jwtService;
         this.passwordEncoder            = passwordEncoder;
         this.teamService                = teamService;
@@ -116,40 +100,18 @@ public class AuthServiceImpl implements AuthService {
             throw new IllegalArgumentException("Password must not exceed 72 bytes");
         }
         
-        String normalizedEmail = request.email().trim().toLowerCase();
-        log.debug("Registering new user with email: {}", normalizedEmail);
-
-        Optional<User> existing = userRepository.findByEmail(normalizedEmail);
-
-        if (existing.isPresent()) {
-            User user = existing.get();
-            if (user.isEmailVerified()) {
-                throw new IllegalStateException("An account with this email already exists.");
-            }
-            // Unverified squatter or a user who never finished signing up:
-            // overwrite credentials so only the latest registrant (who must
-            // still prove inbox control) ends up owning the account.
-            user.setDisplayName(request.displayName().trim());
-            user.setPasswordHash(passwordEncoder.encode(request.password()));
-            userRepository.save(user);
-            refreshTokenRepository.revokeAllByUserId(user.getId());
-            issueAndSendCode(user, VerificationCodeType.EMAIL_VERIFICATION);
-            log.info("Unverified account {} re-registered; credentials replaced", user.getId());
-            return new RegisterResponse(user.getId(), user.getEmail(), false);
-        }
-
+        String email = normalizeEmail(request.email());
+        UUID attemptId = UUID.randomUUID();
         String passwordHash = passwordEncoder.encode(request.password());
-        User user = new User(request.displayName().trim(), normalizedEmail, passwordHash);
-        User saved = userRepository.save(user);
-
-        teamService.createTeam(saved.getId(), new CreateTeamRequest(saved.getDisplayName() + "'s Team"));
-        log.info("Personal team created for user {}", saved.getId());
-
-        issueAndSendCode(saved, VerificationCodeType.EMAIL_VERIFICATION);
-
-        log.info("New user registered (pending verification): {} ({})", saved.getId(), saved.getEmail());
-
-        return new RegisterResponse(saved.getId(), saved.getEmail(), saved.isEmailVerified());
+        if (userRepository.findByEmail(email).filter(User::isEmailVerified).isEmpty()) {
+            String displayName = request.displayName().trim();
+            String code = generateSixDigitCode();
+            Instant now = Instant.now();
+            signupAttemptRepository.save(new SignupAttempt(attemptId, email, displayName, passwordHash,
+                    hashSignupCode(attemptId, code), codeExpiry(now), now.plus(SIGNUP_LIFETIME)));
+            sendSignupCode(email, displayName, code);
+        }
+        return new RegisterResponse(attemptId, email);
     }
 
     // ── Login ────────────────────────────────────────────────────────────────
@@ -157,7 +119,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse login(LoginRequest request, String deviceInfo) {
-        String normalizedEmail = request.email() != null ? request.email().trim().toLowerCase() : "";
+        String normalizedEmail = normalizeEmail(request.email());
         log.debug("Login attempt for email: {}", normalizedEmail);
 
         Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
@@ -176,8 +138,7 @@ public class AuthServiceImpl implements AuthService {
 
         if (!user.isEmailVerified()) {
             throw new UnauthorizedAccessException(
-                    "Please verify your email before logging in. Check your inbox for the code, " +
-                            "or request a new one.");
+                    "Start signup again to verify your email.");
         }
 
         log.info("User {} logged in successfully", user.getId());
@@ -211,7 +172,7 @@ public class AuthServiceImpl implements AuthService {
             throw new UnauthorizedAccessException("Google account has no email.");
         }
 
-        String email = payload.getEmail().trim().toLowerCase();
+        String email = normalizeEmail(payload.getEmail());
         Object rawName = payload.get("name");
         String name = (rawName instanceof String s && !s.isBlank())
                 ? s.trim()
@@ -294,46 +255,83 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional(noRollbackFor = InvalidCodeException.class)
     public AuthResponse verifyEmail(VerifyEmailRequest request, String deviceInfo) {
-        String normalizedEmail = request.email() != null ? request.email().trim().toLowerCase() : "";
-        User user = userRepository.findByEmail(normalizedEmail)
-                .orElseThrow(() -> new InvalidCodeException("Invalid or expired code."));
-
-        if (user.isEmailVerified()) {
-            throw new InvalidCodeException("Invalid or expired code.");
+        String email = normalizeEmail(request.email());
+        SignupAttempt attempt = findSignupAttempt(email, request.attemptId())
+                .orElseThrow(AuthServiceImpl::invalidSignup);
+        if (!attempt.canVerify(Instant.now())) {
+            throw invalidSignup();
+        }
+        if (!attempt.matchesCode(hashSignupCode(request.attemptId(), request.code()))) {
+            attempt.recordFailure();
+            throw invalidSignup();
         }
 
-        VerificationCode vc = verificationCodeRepository
-                .findTopByUserIdAndTypeAndUsedFalseOrderByCreatedAtDesc(
-                        user.getId(), VerificationCodeType.EMAIL_VERIFICATION)
-                .orElseThrow(() -> new InvalidCodeException("Invalid or expired code."));
-
-        if (!vc.isValid(hashCode(user.getId(), VerificationCodeType.EMAIL_VERIFICATION, request.code()))) {
-            vc.setAttempts(vc.getAttempts() + 1);
-            if (vc.getAttempts() >= 5) vc.setUsed(true);
-            verificationCodeRepository.save(vc);
-            throw new InvalidCodeException("Invalid or expired code.");
+        User user = userRepository.findByEmailForUpdate(email).orElse(null);
+        if (user == null) {
+            user = createVerifiedUser(email, attempt.getDisplayName(), attempt.getPasswordHash())
+                    .orElseThrow(AuthServiceImpl::invalidSignup);
+        } else {
+            if (user.isEmailVerified()) {
+                throw invalidSignup();
+            }
+            user.setDisplayName(attempt.getDisplayName());
+            user.setPasswordHash(attempt.getPasswordHash());
+            user.setEmailVerified(true);
+            refreshTokenRepository.revokeAllByUserId(user.getId());
+            verificationCodeRepository.invalidateAllForUser(user.getId(), VerificationCodeType.PASSWORD_RESET);
         }
 
-        vc.setUsed(true);
-        verificationCodeRepository.save(vc);
-
-        user.setEmailVerified(true);
-        userRepository.save(user);
-
+        signupAttemptRepository.delete(attempt);
         log.info("Email verified for user {}", user.getId());
-
         return issueTokenPair(user, deviceInfo);
     }
 
     @Override
     @Transactional
     public void resendVerificationCode(ResendVerificationRequest request) {
-        String normalizedEmail = request.email() != null ? request.email().trim().toLowerCase() : "";
-        Optional<User> maybeUser = userRepository.findByEmail(normalizedEmail);
-        if (maybeUser.isEmpty() || maybeUser.get().isEmailVerified()) {
-            return; // silent no-op — don't reveal account existence or verified state
+        String email = normalizeEmail(request.email());
+        SignupAttempt attempt = findSignupAttempt(email, request.attemptId()).orElse(null);
+        Instant now = Instant.now();
+        if (attempt == null || attempt.isExpired(now) ||
+                userRepository.findByEmail(email).filter(User::isEmailVerified).isPresent()) {
+            return;
         }
-        issueAndSendCode(maybeUser.get(), VerificationCodeType.EMAIL_VERIFICATION);
+
+        String code;
+        String hash;
+        do {
+            code = generateSixDigitCode();
+            hash = hashSignupCode(request.attemptId(), code);
+        } while (attempt.matchesCode(hash));
+        attempt.replaceCode(hash, codeExpiry(now));
+        sendSignupCode(email, attempt.getDisplayName(), code);
+    }
+
+    private Optional<User> createVerifiedUser(String email, String displayName, String passwordHash) {
+        UUID userId = UUID.randomUUID();
+        if (userRepository.insertVerifiedUser(userId, email, displayName, passwordHash) == 0) {
+            return Optional.empty();
+        }
+        User user = userRepository.findById(userId).orElseThrow();
+        teamService.createTeam(userId, new CreateTeamRequest(displayName.substring(0, Math.min(displayName.length(), 93)) + "'s Team"));
+        return Optional.of(user);
+    }
+
+    private Optional<SignupAttempt> findSignupAttempt(String email, UUID attemptId) {
+        return attemptId == null ? Optional.empty() : signupAttemptRepository.findByIdAndEmail(attemptId, email);
+    }
+
+    private static InvalidCodeException invalidSignup() {
+        return new InvalidCodeException("Invalid or expired signup code. Try again, resend, or restart signup.");
+    }
+
+    private Instant codeExpiry(Instant now) {
+        return now.plusSeconds(codeExpiryMinutes * 60L);
+    }
+
+    private void sendSignupCode(String email, String displayName, String code) {
+        eventPublisher.publishEvent(new SendEmailEvent(
+                email, displayName, code, SendEmailEvent.EmailType.VERIFICATION_CODE));
     }
 
     // ── Password reset ─────────────────────────────────────────────────────
@@ -341,8 +339,9 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public void forgotPassword(ForgotPasswordRequest request) {
-        String normalizedEmail = request.email() != null ? request.email().trim().toLowerCase() : "";
+        String normalizedEmail = normalizeEmail(request.email());
         userRepository.findByEmail(normalizedEmail)
+                .filter(User::isEmailVerified)
                 .ifPresent(user -> issueAndSendCode(user, VerificationCodeType.PASSWORD_RESET));
     }
 
@@ -352,8 +351,8 @@ public class AuthServiceImpl implements AuthService {
         if (request.newPassword().getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new IllegalArgumentException("Password must not exceed 72 bytes");
         }
-        String normalizedEmail = request.email() != null ? request.email().trim().toLowerCase() : "";
-        User user = userRepository.findByEmail(normalizedEmail)
+        String normalizedEmail = normalizeEmail(request.email());
+        User user = userRepository.findByEmail(normalizedEmail).filter(User::isEmailVerified)
                 .orElseThrow(() -> new InvalidCodeException("Invalid or expired code."));
 
         VerificationCode vc = verificationCodeRepository
@@ -422,11 +421,19 @@ public class AuthServiceImpl implements AuthService {
      * Keyed hash for low-entropy 6-digit codes. Bound to user and code type
      * so a stolen hash cannot be replayed against another account or flow.
      */
+    private String hashSignupCode(UUID attemptId, String rawCode) {
+        return hashCode(attemptId, "SIGNUP", rawCode);
+    }
+
     private String hashCode(UUID userId, VerificationCodeType type, String rawCode) {
+        return hashCode(userId, type.name(), rawCode);
+    }
+
+    private String hashCode(UUID subjectId, String purpose, String rawCode) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(codeHmacSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            String message = userId + ":" + type.name() + ":" + (rawCode == null ? "" : rawCode);
+            String message = subjectId + ":" + purpose + ":" + (rawCode == null ? "" : rawCode);
             return toHex(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
             throw new RuntimeException("HMAC-SHA256 not available", e);
@@ -459,8 +466,12 @@ public class AuthServiceImpl implements AuthService {
                 user.getEmail(), user.getDisplayName(), rawCode, emailType));
     }
 
+    private static String normalizeEmail(String email) {
+        return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
+    }
+
     private String generateSixDigitCode() {
         int number = RANDOM.nextInt(1_000_000); // 0 – 999999
-        return String.format("%06d", number);
+        return String.format(Locale.ROOT, "%06d", number);
     }
 }

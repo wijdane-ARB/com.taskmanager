@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class TeamWebSocketAccessTest {
+class TeamWebSocketAccessTest extends DisposableInfrastructure {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
     @LocalServerPort

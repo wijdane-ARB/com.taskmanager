@@ -33,11 +33,10 @@ public class AuthController {
     /**
      * POST /api/v1/auth/register
      *
-     * Creates the account unverified and emails a 6-digit code. No token
-     * pair is returned — Flutter should route to the verify-email screen,
-     * passing along the email from the response.
+     * Starts a pending signup and emails a 6-digit code when the address
+     * is eligible. Verification requires the returned attempt ID.
      *
-     * 201 Created / 400 Bad Request / 409 Conflict (email already registered).
+     * 201 Created for a valid request, regardless of whether the address is already registered.
      */
     @PostMapping("/register")
     public ResponseEntity<ApiResponse<RegisterResponse>> register(
@@ -46,7 +45,7 @@ public class AuthController {
         RegisterResponse response = authService.register(request);
         return ResponseEntity
                 .status(HttpStatus.CREATED)
-                .body(ApiResponse.ok("Account created. Check your email for a verification code.", response));
+                .body(ApiResponse.ok("If this address can be registered, a verification code will be sent.", response));
     }
 
     /**
