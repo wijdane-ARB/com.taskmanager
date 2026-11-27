@@ -1,6 +1,10 @@
 package com.taskmanager.core;
 
 import com.taskmanager.core.controller.AuthController;
+import com.taskmanager.core.dto.response.AuthResponse;
+import com.taskmanager.core.dto.request.ResetPasswordRequest;
+import com.taskmanager.core.dto.request.RefreshRequest;
+import com.taskmanager.core.dto.request.ForgotPasswordRequest;
 import com.taskmanager.core.dto.request.LoginRequest;
 import com.taskmanager.core.dto.request.RegisterRequest;
 import com.taskmanager.core.dto.request.VerifyEmailRequest;
@@ -201,6 +205,107 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
         assertThat(attempts.findById(attempt)).isPresent();
         assertThat(authService.verifyEmail(request, "test").accessToken()).isNotBlank();
         assertThat(attempts.findById(attempt)).isEmpty();
+    }
+
+    @Test
+    void refreshRotationAndPasswordResetEachConsumeTheirCredentialOnce() throws Exception {
+        String email = newAddress();
+        UUID userId = seedUser(email, true);
+        AuthResponse original = authService.login(new LoginRequest(email, PASSWORD), "test");
+
+        var refreshed = concurrently(
+                () -> tryRefresh(original.refreshToken()),
+                () -> tryRefresh(original.refreshToken()));
+        assertThat(refreshed).containsExactlyInAnyOrder(true, false);
+        assertThat(sessionCount(userId)).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM refresh_tokens WHERE user_id = ? AND revoked = FALSE",
+                Integer.class, userId)).isEqualTo(1);
+
+        authService.forgotPassword(new ForgotPasswordRequest(email));
+        String code = mail.code(email);
+        String otherPassword = "Other@Password789";
+        var reset = concurrently(
+                () -> tryReset(email, code, NEW_PASSWORD),
+                () -> tryReset(email, code, otherPassword));
+        assertThat(reset).containsExactlyInAnyOrder(true, false);
+        assertThat(passwords.matches(reset.getFirst() ? NEW_PASSWORD : otherPassword,
+                users.findById(userId).orElseThrow().getPasswordHash())).isTrue();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM refresh_tokens WHERE user_id = ? AND revoked = FALSE",
+                Integer.class, userId)).isZero();
+    }
+
+    @Test
+    void failedRefreshRollsBackConsumption() {
+        String email = newAddress();
+        UUID userId = seedUser(email, true);
+        AuthResponse original = authService.login(new LoginRequest(email, PASSWORD), "test");
+        var request = new RefreshRequest(original.refreshToken());
+        doThrow(new IllegalStateException("Test token issuance failure")).doCallRealMethod()
+                .when(jwtService).generateAccessToken(any(UUID.class));
+
+        assertThatThrownBy(() -> authService.refresh(request, "test")).isInstanceOf(IllegalStateException.class);
+        assertThat(sessionCount(userId)).isEqualTo(1);
+        assertThat(authService.refresh(request, "test").refreshToken()).isNotEqualTo(original.refreshToken());
+        assertThat(sessionCount(userId)).isEqualTo(2);
+    }
+
+    @Test
+    void concurrentWrongCodesCountEveryFailure() throws Exception {
+        String signupEmail = newAddress();
+        UUID attempt = register(signupEmail, "Concurrent Signup", PASSWORD);
+        String wrongSignupCode = differentCode(mail.code(signupEmail));
+        var signup = new VerifyEmailRequest(signupEmail, attempt, wrongSignupCode);
+
+        String resetEmail = newAddress();
+        UUID userId = seedUser(resetEmail, true);
+        authService.forgotPassword(new ForgotPasswordRequest(resetEmail));
+        String wrongResetCode = differentCode(mail.code(resetEmail));
+
+        var ready = new CountDownLatch(4);
+        try (var executor = Executors.newFixedThreadPool(4)) {
+            var checks = new java.util.ArrayList<java.util.concurrent.Future<Boolean>>();
+            for (int i = 0; i < 4; i++) {
+                checks.add(executor.submit(() -> runWhenReady(() -> tryVerify(signup), ready)));
+            }
+            for (var check : checks) assertThat(check.get(10, TimeUnit.SECONDS)).isFalse();
+
+            var resetReady = new CountDownLatch(4);
+            checks.clear();
+            for (int i = 0; i < 4; i++) {
+                checks.add(executor.submit(() -> runWhenReady(
+                        () -> tryReset(resetEmail, wrongResetCode, NEW_PASSWORD), resetReady)));
+            }
+            for (var check : checks) assertThat(check.get(10, TimeUnit.SECONDS)).isFalse();
+        }
+
+        assertThat(jdbc.queryForObject("SELECT failed_attempts FROM signup_attempts WHERE id = ?",
+                Integer.class, attempt)).isEqualTo(4);
+        assertThat(jdbc.queryForObject("SELECT attempts FROM verification_codes WHERE user_id = ?",
+                Integer.class, userId)).isEqualTo(4);
+    }
+
+    private static String differentCode(String code) {
+        return "000000".equals(code) ? "999999" : "000000";
+    }
+
+    private boolean tryRefresh(String token) {
+        try {
+            authService.refresh(new RefreshRequest(token), "test");
+            return true;
+        } catch (UnauthorizedAccessException e) {
+            return false;
+        }
+    }
+
+    private boolean tryReset(String email, String code, String password) {
+        try {
+            authService.resetPassword(new ResetPasswordRequest(email, code, password));
+            return true;
+        } catch (InvalidCodeException e) {
+            return false;
+        }
     }
 
     private List<Boolean> verifyConcurrently(VerifyEmailRequest first, VerifyEmailRequest second) throws Exception {

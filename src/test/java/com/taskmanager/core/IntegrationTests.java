@@ -119,7 +119,7 @@ public class IntegrationTests extends DisposableInfrastructure {
 
         // Bypass the 30-second "parallel network request" grace period
         // Otherwise, the reuse below will just throw 401 without wiping all sessions
-        jdbcTemplate.update("UPDATE refresh_tokens SET updated_at = NOW() - INTERVAL '35 seconds' WHERE revoked = true");
+        jdbcTemplate.update("UPDATE refresh_tokens SET rotated_at = NOW() - INTERVAL '35 seconds' WHERE rotated_at IS NOT NULL");
 
         // 5. Reuse of revoked refresh token
         given().contentType(ContentType.JSON).body(new RefreshRequest(refreshToken1)).when().post("/api/v1/auth/refresh")

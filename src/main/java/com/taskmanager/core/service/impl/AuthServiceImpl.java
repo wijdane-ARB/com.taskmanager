@@ -122,7 +122,7 @@ public class AuthServiceImpl implements AuthService {
         String normalizedEmail = normalizeEmail(request.email());
         log.debug("Login attempt for email: {}", normalizedEmail);
 
-        Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
+        Optional<User> userOpt = userRepository.findByEmailForUpdate(normalizedEmail);
 
         if (userOpt.isEmpty()) {
             // Timing oracle mitigation: run BCrypt anyway to take identical duration
@@ -207,48 +207,48 @@ public class AuthServiceImpl implements AuthService {
     @Transactional(noRollbackFor = UnauthorizedAccessException.class)
     public AuthResponse refresh(RefreshRequest request, String deviceInfo) {
         String tokenHash = hashToken(request.refreshToken());
-        RefreshToken storedToken = refreshTokenRepository
-                .findByToken(tokenHash)
+        User user = lockRefreshOwner(tokenHash)
+                .orElseThrow(() -> new UnauthorizedAccessException("Invalid refresh token."));
+        RefreshToken token = refreshTokenRepository.findByToken(tokenHash)
                 .orElseThrow(() -> new UnauthorizedAccessException("Invalid refresh token."));
 
-        if (storedToken.isRevoked()) {
-            // Grace window for parallel network requests (30 seconds)
-            if (storedToken.getUpdatedAt() != null &&
-                Instant.now().minusSeconds(30).isBefore(storedToken.getUpdatedAt())) {
-                throw new UnauthorizedAccessException("Invalid refresh token (parallel refresh detected).");
+        if (!user.isEmailVerified() || token.isExpired()) {
+            throw new UnauthorizedAccessException("Invalid or expired refresh token.");
+        }
+        Instant now = Instant.now();
+        if (token.isRevoked()) {
+            if (token.getRotatedAt() != null && !token.getRotatedAt().isAfter(now.minusSeconds(30))
+                    && refreshTokenRepository.isSessionActive(user.getId(), token.getSessionId(), now)) {
+                refreshTokenRepository.revokeAllByUserId(user.getId());
+                throw new UnauthorizedAccessException(
+                        "Security alert: this token was already used. All sessions have been ended. Please log in again.");
             }
-
-            UUID compromisedUserId = storedToken.getUser().getId();
-            log.warn("Revoked refresh token reuse detected for user {} — revoking all sessions.",
-                    compromisedUserId);
-            refreshTokenRepository.revokeAllByUserId(compromisedUserId);
-            throw new UnauthorizedAccessException(
-                    "Security alert: this token was already used. All sessions have been ended. Please log in again.");
+            throw new UnauthorizedAccessException("Invalid refresh token.");
         }
 
-        if (storedToken.isExpired()) {
-            throw new UnauthorizedAccessException("Refresh token has expired. Please log in again.");
+        if (refreshTokenRepository.consume(token.getId(), now) != 1) {
+            throw new UnauthorizedAccessException("Invalid or expired refresh token.");
         }
-
-        storedToken.setRevoked(true);
-        refreshTokenRepository.save(storedToken);
-
-        log.debug("Refresh token rotated for user {}", storedToken.getUser().getId());
-
-        return issueTokenPair(storedToken.getUser(), deviceInfo);
+        return issueTokenPair(user, token.getSessionId(), deviceInfo);
     }
-
-    // ── Logout ───────────────────────────────────────────────────────────────
 
     @Override
     @Transactional
     public void logout(String refreshToken) {
         if (refreshToken == null || refreshToken.isBlank()) return;
-        refreshTokenRepository.findByToken(hashToken(refreshToken)).ifPresent(t -> {
-            t.setRevoked(true);
-            refreshTokenRepository.save(t);
-        });
+        String tokenHash = hashToken(refreshToken);
+        lockRefreshOwner(tokenHash).ifPresent(user ->
+                refreshTokenRepository.findByToken(tokenHash).ifPresent(token ->
+                        refreshTokenRepository.revokeSession(user.getId(), token.getSessionId())));
     }
+
+    // Read only the owner ID before locking it. The token must be loaded after the lock,
+    // so the persistence context cannot serve a pre-rotation copy.
+    private Optional<User> lockRefreshOwner(String tokenHash) {
+        return refreshTokenRepository.findUserIdByToken(tokenHash)
+                .flatMap(userRepository::findByIdForUpdate);
+    }
+
 
     // ── Email verification ─────────────────────────────────────────────────
 
@@ -262,7 +262,7 @@ public class AuthServiceImpl implements AuthService {
             throw invalidSignup();
         }
         if (!attempt.matchesCode(hashSignupCode(request.attemptId(), request.code()))) {
-            attempt.recordFailure();
+            signupAttemptRepository.incrementFailedAttempts(request.attemptId());
             throw invalidSignup();
         }
 
@@ -340,7 +340,7 @@ public class AuthServiceImpl implements AuthService {
     @Transactional
     public void forgotPassword(ForgotPasswordRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
-        userRepository.findByEmail(normalizedEmail)
+        userRepository.findByEmailForUpdate(normalizedEmail)
                 .filter(User::isEmailVerified)
                 .ifPresent(user -> issueAndSendCode(user, VerificationCodeType.PASSWORD_RESET));
     }
@@ -352,7 +352,7 @@ public class AuthServiceImpl implements AuthService {
             throw new IllegalArgumentException("Password must not exceed 72 bytes");
         }
         String normalizedEmail = normalizeEmail(request.email());
-        User user = userRepository.findByEmail(normalizedEmail).filter(User::isEmailVerified)
+        User user = userRepository.findByEmailForUpdate(normalizedEmail).filter(User::isEmailVerified)
                 .orElseThrow(() -> new InvalidCodeException("Invalid or expired code."));
 
         VerificationCode vc = verificationCodeRepository
@@ -360,15 +360,13 @@ public class AuthServiceImpl implements AuthService {
                         user.getId(), VerificationCodeType.PASSWORD_RESET)
                 .orElseThrow(() -> new InvalidCodeException("Invalid or expired code."));
 
-        if (!vc.isValid(hashCode(user.getId(), VerificationCodeType.PASSWORD_RESET, request.code()))) {
-            vc.setAttempts(vc.getAttempts() + 1);
-            if (vc.getAttempts() >= 5) vc.setUsed(true);
-            verificationCodeRepository.save(vc);
+        Instant now = Instant.now();
+        String hash = hashCode(user.getId(), VerificationCodeType.PASSWORD_RESET, request.code());
+        if (verificationCodeRepository.consume(vc.getId(), hash, now) != 1) {
+            verificationCodeRepository.incrementFailedAttempts(vc.getId(), now);
             throw new InvalidCodeException("Invalid or expired code.");
         }
-
-        vc.setUsed(true);
-        verificationCodeRepository.save(vc);
+        verificationCodeRepository.invalidateAllForUser(user.getId(), VerificationCodeType.PASSWORD_RESET);
 
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         userRepository.save(user);
@@ -381,6 +379,10 @@ public class AuthServiceImpl implements AuthService {
     // ── Private Helpers ───────────────────────────────────────────────────────
 
     private AuthResponse issueTokenPair(User user, String deviceInfo) {
+        return issueTokenPair(user, UUID.randomUUID(), deviceInfo);
+    }
+
+    private AuthResponse issueTokenPair(User user, UUID sessionId, String deviceInfo) {
         String accessToken = jwtService.generateAccessToken(user.getId());
 
         String rawRefreshToken = UUID.randomUUID().toString();
@@ -390,6 +392,7 @@ public class AuthServiceImpl implements AuthService {
         RefreshToken refreshToken = new RefreshToken(
                 tokenHash,
                 user,
+                sessionId,
                 refreshExpiry,
                 deviceInfo
         );

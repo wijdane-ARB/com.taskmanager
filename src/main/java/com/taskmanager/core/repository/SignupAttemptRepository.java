@@ -18,6 +18,13 @@ public interface SignupAttemptRepository extends JpaRepository<SignupAttempt, UU
     Optional<SignupAttempt> findByIdAndEmail(UUID id, String email);
 
     @Modifying
+    @Query("""
+            UPDATE SignupAttempt s SET s.failedAttempts = s.failedAttempts + 1
+            WHERE s.id = :id AND s.failedAttempts < 5
+            """)
+    int incrementFailedAttempts(@Param("id") UUID id);
+
+    @Modifying
     @Query("DELETE FROM SignupAttempt s WHERE s.expiresAt <= :now")
     void deleteExpired(@Param("now") Instant now);
 }

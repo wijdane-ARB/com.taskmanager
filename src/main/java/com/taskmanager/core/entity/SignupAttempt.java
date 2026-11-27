@@ -56,10 +56,6 @@ public class SignupAttempt {
                 candidateHash.getBytes(StandardCharsets.US_ASCII));
     }
 
-    public void recordFailure() {
-        failedAttempts++;
-    }
-
     public void replaceCode(String hash, Instant expiry) {
         codeHash = hash;
         codeExpiresAt = expiry;
