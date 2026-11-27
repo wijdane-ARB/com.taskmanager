@@ -86,6 +86,8 @@ jwt:
 
 # ── App-specific settings ────────────────────────────────────────────────
 app:
+  storage:
+    team-quota-bytes: ${TEAM_ATTACHMENT_QUOTA_BYTES:104857600}
   # Comma-separated IP addresses/CIDRs of reverse proxies controlled by this deployment.
   trusted-proxies: ${APP_TRUSTED_PROXIES:}
   mail:

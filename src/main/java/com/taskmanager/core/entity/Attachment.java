@@ -25,21 +25,26 @@ public class Attachment {
     @Column(name = "file_url", nullable = false, length = 500)
     private String fileUrl;
 
+    @Column(name = "size_bytes")
+    private Long sizeBytes;
+
     @CreationTimestamp
     @Column(name = "uploaded_at", nullable = false, updatable = false)
     private Instant uploadedAt;
 
     protected Attachment() {}
 
-    public Attachment(Task task, String fileName, String fileUrl) {
+    public Attachment(Task task, String fileName, String fileUrl, long sizeBytes) {
         this.task = task;
         this.fileName = fileName;
         this.fileUrl = fileUrl;
+        this.sizeBytes = sizeBytes;
     }
 
     public UUID getId() { return id; }
     public Task getTask() { return task; }
     public String getFileName() { return fileName; }
     public String getFileUrl() { return fileUrl; }
+    public void recordSize(long bytes) { sizeBytes = bytes; }
     public Instant getUploadedAt() { return uploadedAt; }
 }

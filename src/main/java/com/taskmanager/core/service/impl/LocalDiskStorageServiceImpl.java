@@ -23,7 +23,7 @@ public class LocalDiskStorageServiceImpl implements StorageService {
     private final String uploadDir = "uploads";
 
     @Override
-    public String store(UUID taskId, MultipartFile file) {
+    public String store(UUID taskId, MultipartFile file, String verifiedType) {
         try {
             File taskDir = new File(uploadDir, taskId.toString());
             if (!taskDir.exists() && !taskDir.mkdirs()) {
@@ -44,6 +44,20 @@ public class LocalDiskStorageServiceImpl implements StorageService {
             return "local:" + targetLocation;
         } catch (IOException ex) {
             throw new RuntimeException("Failed to store file " + file.getOriginalFilename(), ex);
+        }
+    }
+
+    @Override
+    public long storedBytes(String reference) {
+        if (!reference.startsWith("local:")) throw new IllegalStateException("Unsupported attachment reference.");
+        try {
+            Path target = Path.of(reference.substring(6)).toRealPath();
+            if (!target.startsWith(Path.of(uploadDir).toRealPath()) || !Files.isRegularFile(target)) {
+                throw new IllegalStateException("Could not determine the size of an existing attachment.");
+            }
+            return Files.size(target);
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not determine the size of an existing attachment.", e);
         }
     }
 

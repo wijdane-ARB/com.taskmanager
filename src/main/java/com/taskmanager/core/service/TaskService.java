@@ -49,7 +49,7 @@ public interface TaskService {
 
     TaskResponse deleteTask(UUID ownerId, UUID taskId);
 
-    String addAttachment(UUID callerId, UUID taskId, org.springframework.web.multipart.MultipartFile file);
+    AttachmentResponse addAttachment(UUID callerId, UUID taskId, org.springframework.web.multipart.MultipartFile file);
 
     List<AttachmentResponse> getAttachments(UUID callerId, UUID taskId);
 

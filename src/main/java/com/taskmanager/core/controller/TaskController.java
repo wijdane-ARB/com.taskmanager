@@ -218,13 +218,13 @@ public class TaskController {
 
     /** POST /api/v1/tasks/{taskId}/attachments */
     @PostMapping(value = "/{taskId}/attachments", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<ApiResponse<String>> uploadAttachment(
+    public ResponseEntity<ApiResponse<AttachmentResponse>> uploadAttachment(
             @AuthenticationPrincipal UUID currentUserId,
             @PathVariable UUID taskId,
             @RequestParam("file") org.springframework.web.multipart.MultipartFile file
     ) {
-        String fileUrl = taskService.addAttachment(currentUserId, taskId, file);
-        return ResponseEntity.ok(ApiResponse.ok("Attachment uploaded successfully", fileUrl));
+        AttachmentResponse attachment = taskService.addAttachment(currentUserId, taskId, file);
+        return ResponseEntity.ok(ApiResponse.ok("Attachment uploaded successfully", attachment));
     }
 
     /** GET /api/v1/tasks/{taskId}/attachments */

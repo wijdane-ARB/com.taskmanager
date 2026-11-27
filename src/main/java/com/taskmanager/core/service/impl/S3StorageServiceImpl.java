@@ -32,7 +32,7 @@ public class S3StorageServiceImpl implements StorageService {
     }
 
     @Override
-    public String store(UUID taskId, MultipartFile file) {
+    public String store(UUID taskId, MultipartFile file, String verifiedType) {
         String originalFilename = file.getOriginalFilename();
         if (originalFilename == null || originalFilename.isBlank()) {
             originalFilename = "unnamed_file";
@@ -46,7 +46,7 @@ public class S3StorageServiceImpl implements StorageService {
             PutObjectRequest putObjectRequest = PutObjectRequest.builder()
                     .bucket(bucketName)
                     .key(objectKey)
-                    .contentType(file.getContentType())
+                    .contentType(verifiedType)
                     .build();
 
             s3Client.putObject(putObjectRequest, RequestBody.fromInputStream(file.getInputStream(), file.getSize()));
@@ -57,6 +57,12 @@ public class S3StorageServiceImpl implements StorageService {
         } catch (IOException e) {
             throw new RuntimeException("Failed to upload file to S3: " + e.getMessage(), e);
         }
+    }
+
+    @Override
+    public long storedBytes(String reference) {
+        if (!reference.startsWith("s3:")) throw new IllegalStateException("Unsupported attachment reference.");
+        return s3Client.headObject(request -> request.bucket(bucketName).key(reference.substring(3))).contentLength();
     }
 
     @Override

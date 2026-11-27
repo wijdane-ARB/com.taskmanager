@@ -91,10 +91,13 @@ public class AttachmentController {
             GetObjectRequest getObjectRequest = GetObjectRequest.builder()
                     .bucket(bucketName)
                     .key(objectKey)
+                    .responseContentDisposition(ContentDisposition.attachment()
+                            .filename(sanitizeFilename(attachment.getFileName()), StandardCharsets.UTF_8)
+                            .build().toString())
                     .build();
 
             GetObjectPresignRequest presignRequest = GetObjectPresignRequest.builder()
-                    .signatureDuration(Duration.ofMinutes(15))
+                    .signatureDuration(Duration.ofMinutes(1))
                     .getObjectRequest(getObjectRequest)
                     .build();
 

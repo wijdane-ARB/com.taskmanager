@@ -18,6 +18,7 @@ import com.taskmanager.core.exception.ResourceNotFoundException;
 import com.taskmanager.core.exception.ForbiddenException;
 import com.taskmanager.core.repository.ProjectRepository;
 import com.taskmanager.core.repository.TaskRepository;
+import com.taskmanager.core.repository.TeamRepository;
 import com.taskmanager.core.repository.UserRepository;
 import com.taskmanager.core.repository.spec.TaskSpecification;
 import com.taskmanager.core.service.NotificationService;
@@ -68,6 +69,8 @@ public class TaskServiceImpl implements TaskService {
     private final ProjectRepository projectRepository;
     private final UserRepository    userRepository;
     private final TeamService       teamService;
+    private final TeamRepository teamRepository;
+    private final long quotaBytes;
     private final com.taskmanager.core.repository.TeamMemberRepository teamMemberRepository;
     private final NotificationService notificationService;
     private final com.taskmanager.core.repository.TaskActivityRepository taskActivityRepository;
@@ -80,6 +83,8 @@ public class TaskServiceImpl implements TaskService {
                            ProjectRepository projectRepository,
                            UserRepository userRepository,
                            TeamService teamService,
+                           TeamRepository teamRepository,
+                           @org.springframework.beans.factory.annotation.Value("${app.storage.team-quota-bytes:104857600}") long quotaBytes,
                            com.taskmanager.core.repository.TeamMemberRepository teamMemberRepository,
                            NotificationService notificationService,
                            com.taskmanager.core.repository.AttachmentRepository attachmentRepository,
@@ -91,6 +96,9 @@ public class TaskServiceImpl implements TaskService {
         this.projectRepository = projectRepository;
         this.userRepository    = userRepository;
         this.teamService       = teamService;
+        this.teamRepository = teamRepository;
+        if (quotaBytes <= 0) throw new IllegalArgumentException("Team attachment quota must be positive.");
+        this.quotaBytes = quotaBytes;
         this.teamMemberRepository = teamMemberRepository;
         this.notificationService = notificationService;
         this.attachmentRepository = attachmentRepository;
@@ -622,43 +630,39 @@ public class TaskServiceImpl implements TaskService {
         return TaskResponse.from(saved);
     }
 
-    private static final java.util.Set<String> ALLOWED_TYPES = java.util.Set.of(
-            "image/png","image/jpeg","image/gif","image/webp","application/pdf","text/plain",
-            "application/zip","application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-
     @Override
     @Transactional
-    public String addAttachment(UUID callerId, UUID taskId, org.springframework.web.multipart.MultipartFile file) {
-        if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("File cannot be empty.");
-        }
-        if (file.getSize() > 25 * 1024 * 1024) {
-            throw new IllegalArgumentException("File size exceeds max limit of 25MB.");
-        }
-        if (file.getContentType() == null || !ALLOWED_TYPES.contains(file.getContentType())) {
-            throw new IllegalArgumentException("File type not allowed.");
-        }
+    public AttachmentResponse addAttachment(UUID callerId, UUID taskId, org.springframework.web.multipart.MultipartFile file) {
+        if (file == null || file.isEmpty()) throw new IllegalArgumentException("File cannot be empty.");
+        if (file.getSize() > 25 * 1024 * 1024) throw new IllegalArgumentException("File size exceeds max limit of 25MB.");
 
         Task task = findTaskForWriteOrThrow(callerId, taskId);
-        String fileUrl = storageService.store(taskId, file);
-
-        String fileName = file.getOriginalFilename();
-        if (fileName == null || fileName.isBlank()) {
-            fileName = "unnamed_file";
+        String verifiedType = AttachmentContentType.verify(file);
+        UUID teamId = task.getProject().getTeam().getId();
+        teamRepository.findByIdForUpdate(teamId).orElseThrow(() -> new ResourceNotFoundException("Team not found."));
+        if (!taskRepository.existsById(taskId) || !teamService.hasTeamAccess(teamId, callerId)) {
+            throw new ResourceNotFoundException("Task not found.");
         }
+        long remaining = quotaBytes - attachmentRepository.usedBytes(teamId);
+        for (var previous : attachmentRepository.unmeasured(teamId)) {
+            long size = storageService.storedBytes(previous.getFileUrl());
+            previous.recordSize(size);
+            remaining -= size;
+        }
+        if (file.getSize() > remaining) throw new IllegalStateException("The team's attachment storage quota is exceeded.");
 
-        com.taskmanager.core.entity.Attachment attachment = new com.taskmanager.core.entity.Attachment(task, fileName, fileUrl);
-        attachmentRepository.save(attachment);
-
+        String name = file.getOriginalFilename();
+        if (name == null || name.isBlank()) name = "unnamed_file";
+        name = name.substring(0, Math.min(name.length(), 255));
+        String reference = storageService.store(taskId, file, verifiedType);
+        var attachment = new com.taskmanager.core.entity.Attachment(task, name, reference, file.getSize());
+        attachmentRepository.saveAndFlush(attachment);
         task.getAttachments().add(attachment);
-
         logActivity(task, callerId, "ATTACHMENT_ADDED", "Attachment added");
-        log.info("Attachment {} uploaded to task {} by user {}", fileName, taskId, callerId);
         broadcastTaskChange(task, "TASK_UPDATED");
-        return fileUrl;
+        return AttachmentResponse.from(taskId, attachment);
     }
-    
+
     @Override
     public List<AttachmentResponse> getAttachments(UUID callerId, UUID taskId) {
         findTaskForReadOrThrow(callerId, taskId);

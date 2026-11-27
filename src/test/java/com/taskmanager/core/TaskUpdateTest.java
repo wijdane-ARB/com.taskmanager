@@ -55,7 +55,8 @@ import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppC
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.flyway.enabled=false",
         "jwt.secret=local-h2-test-only-signing-key-123456789012",
-        "app.security.revocation-pub-sub=false"
+        "app.security.revocation-pub-sub=false",
+        "app.storage.team-quota-bytes=20"
 })
 class TaskUpdateTest {
 
@@ -73,6 +74,8 @@ class TaskUpdateTest {
 
     @MockitoBean
     private LettuceBasedProxyManager<byte[]> proxyManager;
+
+    @MockitoBean private com.taskmanager.core.service.StorageService storage;
 
     @MockitoBean(name = "brokerMessagingTemplate")
     private SimpMessagingTemplate messagingTemplate;
@@ -292,6 +295,32 @@ class TaskUpdateTest {
         var secondIds = JsonPath.from(second).getList("data.id", String.class);
         assertThat(firstIds).hasSize(1000).doesNotContainAnyElementsOf(secondIds);
         assertThat(secondIds).hasSize(2);
+    }
+
+    @Test
+    void uploadChecksBytesAndTeamQuotaAndReturnsPublicDto() throws Exception {
+        Task task = createTask(null);
+        UUID id = task.getId();
+        String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
+        MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
+        var invalid = new org.springframework.mock.web.MockMultipartFile(
+                "file", "invoice.pdf", "application/pdf", "plain text".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/api/v1/tasks/{id}/attachments", id)
+                        .file(invalid).header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+
+        var valid = new org.springframework.mock.web.MockMultipartFile(
+                "file", "invoice.pdf", "application/pdf", "%PDF-1.7\nexample".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        org.mockito.Mockito.when(storage.store(eq(id), ArgumentMatchers.any(), eq("application/pdf")))
+                .thenReturn("local:private-test-path");
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/api/v1/tasks/{id}/attachments", id)
+                        .file(valid).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.fileName").value("invoice.pdf"))
+                .andExpect(jsonPath("$.data.url").value(org.hamcrest.Matchers.startsWith("/api/v1/tasks/")));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/api/v1/tasks/{id}/attachments", id)
+                        .file(valid).header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict());
+        verify(storage, times(1)).store(eq(id), ArgumentMatchers.any(), eq("application/pdf"));
     }
 
     private List<UUID> pendingOccurrenceIds(UUID groupId) {
