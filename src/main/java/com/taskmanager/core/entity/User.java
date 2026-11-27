@@ -77,6 +77,9 @@ public class User {
     @Column(name = "access_token_version", nullable = false)
     private long accessTokenVersion;
 
+    @Column(name = "google_subject", length = 255)
+    private String googleSubject;
+
     // Gates login. Set true by AuthServiceImpl.verifyEmail() once the
     // registration code is confirmed.
     @Column(name = "email_verified", nullable = false)
@@ -121,6 +124,15 @@ public class User {
 
     public boolean isEmailVerified() { return emailVerified; }
     public void setEmailVerified(boolean emailVerified) { this.emailVerified = emailVerified; }
+
+    public String getGoogleSubject() { return googleSubject; }
+
+    public void linkGoogleSubject(String subject) {
+        if (googleSubject != null && !googleSubject.equals(subject)) {
+            throw new IllegalStateException("A Google identity is already linked.");
+        }
+        googleSubject = subject;
+    }
 
     public long getAccessTokenVersion() { return accessTokenVersion; }
     public void advanceAccessTokenVersion() { accessTokenVersion++; }

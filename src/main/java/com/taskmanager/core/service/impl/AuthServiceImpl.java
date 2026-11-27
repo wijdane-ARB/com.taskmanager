@@ -173,32 +173,40 @@ public class AuthServiceImpl implements AuthService {
             throw new UnauthorizedAccessException("Google account has no email.");
         }
 
+        String subject = payload.getSubject();
+        if (subject == null || subject.isBlank() || subject.length() > 255) {
+            throw new UnauthorizedAccessException("Google authentication failed.");
+        }
+        Optional<User> linked = userRepository.findByGoogleSubject(subject);
+        if (linked.isPresent()) return issueTokenPair(linked.get(), deviceInfo);
+
         String email = normalizeEmail(payload.getEmail());
         Object rawName = payload.get("name");
-        String name = (rawName instanceof String s && !s.isBlank())
-                ? s.trim()
+        String name = (rawName instanceof String value && !value.isBlank())
+                ? value.trim()
                 : email.substring(0, email.indexOf('@') > 0 ? email.indexOf('@') : email.length());
         if (name.length() > 100) name = name.substring(0, 100);
-        final String displayName = name;
 
-        User user = userRepository.findByEmailForUpdate(email).orElseGet(() -> {
-            log.info("Creating new user via Google: {}", email);
-            User newUser = new User(displayName, email, passwordEncoder.encode(UUID.randomUUID().toString()));
-            newUser.setEmailVerified(true);
-            User saved = userRepository.save(newUser);
-            teamService.createTeam(saved.getId(), new CreateTeamRequest(saved.getDisplayName() + "'s Team"));
-            return saved;
-        });
-
-        if (!user.isEmailVerified()) {
-            log.warn("Taking over unverified squatted account for email {} via Google login", email);
-            user.setEmailVerified(true);
-            user.setPasswordHash(passwordEncoder.encode(UUID.randomUUID().toString()));
-            userRepository.save(user);
-            revokeAllSessions(user);
+        User user = userRepository.findByEmailForUpdate(email).orElse(null);
+        if (user == null) {
+            var created = createVerifiedUser(email, name, passwordEncoder.encode(UUID.randomUUID().toString()));
+            if (created.isPresent()) {
+                user = created.get();
+                user.linkGoogleSubject(subject);
+                return issueTokenPair(user, deviceInfo);
+            }
+            user = userRepository.findByEmailForUpdate(email)
+                    .orElseThrow(() -> new UnauthorizedAccessException("Google authentication failed."));
         }
 
-        log.info("User {} logged in via Google", user.getId());
+        if (subject.equals(user.getGoogleSubject())) return issueTokenPair(user, deviceInfo);
+        String proof = request.password();
+        if (user.getGoogleSubject() != null || !user.isEmailVerified() || proof == null
+                || proof.getBytes(StandardCharsets.UTF_8).length > 72
+                || !passwordEncoder.matches(proof, user.getPasswordHash())) {
+            throw new UnauthorizedAccessException("Sign in with your account password to link Google.");
+        }
+        user.linkGoogleSubject(subject);
         return issueTokenPair(user, deviceInfo);
     }
 

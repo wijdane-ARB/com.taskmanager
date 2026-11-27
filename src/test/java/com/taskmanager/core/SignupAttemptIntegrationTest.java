@@ -1,6 +1,9 @@
 package com.taskmanager.core;
 
+import com.google.api.client.googleapis.auth.oauth2.GoogleIdToken;
+import com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier;
 import com.taskmanager.core.controller.AuthController;
+import com.taskmanager.core.dto.request.GoogleLoginRequest;
 import com.taskmanager.core.dto.response.AuthResponse;
 import com.taskmanager.core.dto.request.ResetPasswordRequest;
 import com.taskmanager.core.dto.request.RefreshRequest;
@@ -48,6 +51,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -70,6 +75,7 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
     @Autowired private PasswordEncoder passwords;
     @Autowired private MailCapture mail;
     @MockitoBean private EmailService emailService;
+    @MockitoBean private GoogleIdTokenVerifier googleVerifier;
     @MockitoBean private LettuceBasedProxyManager<byte[]> proxyManager;
     @MockitoSpyBean private JwtService jwtService;
 
@@ -306,6 +312,51 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
         } catch (InvalidCodeException e) {
             return false;
         }
+    }
+
+    @Test
+    void googleLinkRequiresPasswordAndLaterSignInUsesTheProviderSubject() throws Exception {
+        String email = newAddress();
+        UUID existing = seedUser(email, true);
+        verifiedGoogleToken("first-token", "stable-subject", email);
+
+        assertThatThrownBy(() -> authService.loginWithGoogle(new GoogleLoginRequest("first-token", null), "test"))
+                .isInstanceOf(UnauthorizedAccessException.class);
+        assertThatThrownBy(() -> authService.loginWithGoogle(new GoogleLoginRequest("first-token", NEW_PASSWORD), "test"))
+                .isInstanceOf(UnauthorizedAccessException.class);
+        assertThat(users.findById(existing).orElseThrow().getGoogleSubject()).isNull();
+        assertThat(authService.loginWithGoogle(new GoogleLoginRequest("first-token", PASSWORD), "test").userId())
+                .isEqualTo(existing);
+
+        String changedEmail = newAddress();
+        verifiedGoogleToken("new-token", "stable-subject", changedEmail);
+        assertThat(authService.loginWithGoogle(new GoogleLoginRequest("new-token", null), "test").userId())
+                .isEqualTo(existing);
+        assertThat(users.findByEmail(changedEmail)).isEmpty();
+
+        verifiedGoogleToken("different-token", "other-subject", email);
+        assertThatThrownBy(() -> authService.loginWithGoogle(new GoogleLoginRequest("different-token", PASSWORD), "test"))
+                .isInstanceOf(UnauthorizedAccessException.class);
+    }
+
+    @Test
+    void newGoogleAccountsPersistTheSubjectWithoutASecondCredential() throws Exception {
+        String email = newAddress();
+        verifiedGoogleToken("signup-token", "new-subject", email);
+        UUID account = authService.loginWithGoogle(new GoogleLoginRequest("signup-token", null), "test").userId();
+        var saved = users.findById(account).orElseThrow();
+        assertThat(saved.getGoogleSubject()).isEqualTo("new-subject");
+        assertThat(saved.isEmailVerified()).isTrue();
+    }
+
+    private void verifiedGoogleToken(String rawToken, String subject, String email) throws Exception {
+        var token = mock(GoogleIdToken.class);
+        var payload = new GoogleIdToken.Payload();
+        payload.setSubject(subject);
+        payload.setEmail(email);
+        payload.setEmailVerified(true);
+        when(token.getPayload()).thenReturn(payload);
+        when(googleVerifier.verify(rawToken)).thenReturn(token);
     }
 
     private List<Boolean> verifyConcurrently(VerifyEmailRequest first, VerifyEmailRequest second) throws Exception {
