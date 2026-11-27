@@ -1,5 +1,6 @@
 # FILE: application.yml
 server:
+  forward-headers-strategy: none
   port: 8080
   shutdown: graceful
 
@@ -126,7 +127,4 @@ management:
         include: health,info
 
 cors:
-  allowed-origins:
-    - "http://localhost:3000"
-    - "http://localhost:8080"
-    - "http://localhost:8081"
+  allowed-origins: "${CORS_ALLOWED_ORIGINS:}"

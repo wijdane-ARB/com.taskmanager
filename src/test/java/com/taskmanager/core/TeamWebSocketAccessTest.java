@@ -51,7 +51,8 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "cors.allowed-origins=https://app.example.test")
 class TeamWebSocketAccessTest extends DisposableInfrastructure {
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
     private static final String PASSWORD = "Disposable@Test123";
@@ -301,6 +302,27 @@ class TeamWebSocketAccessTest extends DisposableInfrastructure {
         } catch (Exception | AssertionError e) {
             connection.close();
             throw e;
+        }
+    }
+
+    @Test
+    void httpAndWebSocketUseTheSameAllowedOrigins() throws Exception {
+        String allowed = "https://app.example.test";
+        String blocked = "https://other.example.test";
+        given().port(port).header("Origin", allowed).header("Access-Control-Request-Method", "GET")
+                .options("/api/v1/teams").then().statusCode(200).header("Access-Control-Allow-Origin", allowed);
+        given().port(port).header("Origin", blocked).header("Access-Control-Request-Method", "GET")
+                .options("/api/v1/teams").then().statusCode(403);
+
+        URI endpoint = URI.create("ws://localhost:" + port + "/ws");
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+             StompConnection socket = new StompConnection()) {
+            socket.socket = client.newWebSocketBuilder().header("Origin", allowed)
+                    .buildAsync(endpoint, socket).get(TIMEOUT.toSeconds(), SECONDS);
+            assertThat(socket.socket.isOutputClosed()).isFalse();
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> client.newWebSocketBuilder()
+                    .header("Origin", blocked).buildAsync(endpoint, new StompConnection())
+                    .get(TIMEOUT.toSeconds(), SECONDS)).hasCauseInstanceOf(java.net.http.WebSocketHandshakeException.class);
         }
     }
 
