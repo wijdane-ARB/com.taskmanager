@@ -1,13 +1,10 @@
 package com.taskmanager.core.service.impl;
 
 import com.taskmanager.core.service.StorageService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,32 +15,27 @@ import java.util.UUID;
 @ConditionalOnProperty(name = "storage.type", havingValue = "local", matchIfMissing = true)
 public class LocalDiskStorageServiceImpl implements StorageService {
 
-    private static final Logger log = LoggerFactory.getLogger(LocalDiskStorageServiceImpl.class);
-
     private final String uploadDir = "uploads";
 
     @Override
     public String store(UUID taskId, MultipartFile file, String verifiedType) {
         try {
-            File taskDir = new File(uploadDir, taskId.toString());
-            if (!taskDir.exists() && !taskDir.mkdirs()) {
-                throw new RuntimeException("Could not create upload directory for task " + taskId);
+            Path taskDir = Files.createDirectories(Path.of(uploadDir, taskId.toString()));
+            String original = file.getOriginalFilename();
+            String safe = original == null ? "file" : original.replaceAll("[^a-zA-Z0-9._-]", "_");
+            Path target = taskDir.resolve(UUID.randomUUID() + "_" + safe.substring(0, Math.min(safe.length(), 150)));
+            Path staged = Files.createTempFile(taskDir, ".upload-", ".tmp");
+            try {
+                try (var input = file.getInputStream()) {
+                    Files.copy(input, staged, StandardCopyOption.REPLACE_EXISTING);
+                }
+                Files.move(staged, target, StandardCopyOption.ATOMIC_MOVE);
+                return "local:" + target;
+            } finally {
+                Files.deleteIfExists(staged);
             }
-
-            String originalFilename = file.getOriginalFilename();
-            if (originalFilename == null || originalFilename.isBlank()) {
-                originalFilename = "unnamed_file";
-            }
-
-            String safeFilename = UUID.randomUUID().toString().substring(0, 8) + "_"
-                    + originalFilename.replaceAll("[^a-zA-Z0-9\\.\\-]", "_");
-
-            Path targetLocation = taskDir.toPath().resolve(safeFilename);
-            Files.copy(file.getInputStream(), targetLocation, StandardCopyOption.REPLACE_EXISTING);
-
-            return "local:" + targetLocation;
-        } catch (IOException ex) {
-            throw new RuntimeException("Failed to store file " + file.getOriginalFilename(), ex);
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to store attachment.", e);
         }
     }
 
@@ -62,19 +54,19 @@ public class LocalDiskStorageServiceImpl implements StorageService {
     }
 
     @Override
-    public void delete(String fileUrl) {
-        if (fileUrl == null || !fileUrl.startsWith("local:")) return;
+    public void delete(String reference) {
+        if (!reference.startsWith("local:")) throw new IllegalArgumentException("Unsupported attachment reference.");
         try {
             Path root = Path.of(uploadDir).toAbsolutePath().normalize();
-            Path target = Path.of(fileUrl.substring(6)).toAbsolutePath().normalize();
-            // Never delete anything outside the uploads directory.
-            if (!target.startsWith(root)) {
-                log.warn("Refusing to delete file outside upload dir: {}", target);
-                return;
+            Path target = Path.of(reference.substring(6)).toAbsolutePath().normalize();
+            if (!target.startsWith(root)) throw new IllegalArgumentException("Invalid attachment path.");
+            if (Files.notExists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+            if (!target.getParent().toRealPath().startsWith(root.toRealPath())) {
+                throw new IllegalArgumentException("Invalid attachment path.");
             }
             Files.deleteIfExists(target);
-        } catch (Exception e) {
-            log.warn("Failed to delete local file {}: {}", fileUrl, e.getMessage());
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to delete attachment.", e);
         }
     }
 }

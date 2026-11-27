@@ -17,6 +17,7 @@ import com.taskmanager.core.repository.TeamRepository;
 import com.taskmanager.core.repository.UserRepository;
 import com.taskmanager.core.service.ProjectService;
 import com.taskmanager.core.service.TeamService;
+import com.taskmanager.core.service.StorageDeletionQueue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -29,6 +30,8 @@ import java.util.UUID;
 @Service
 @Transactional(readOnly = true)
 public class ProjectServiceImpl implements ProjectService {
+
+    private final StorageDeletionQueue storageDeletions;
 
     private static final Logger log = LoggerFactory.getLogger(ProjectServiceImpl.class);
     private static final int FREE_TIER_PROJECT_LIMIT = 5;
@@ -48,7 +51,8 @@ public class ProjectServiceImpl implements ProjectService {
             UserRepository userRepository,
             TeamRepository teamRepository,
             TeamMemberRepository teamMemberRepository,
-            TeamService teamService
+            TeamService teamService,
+            StorageDeletionQueue storageDeletions
     ) {
         this.projectRepository    = projectRepository;
         this.taskRepository       = taskRepository;
@@ -56,6 +60,7 @@ public class ProjectServiceImpl implements ProjectService {
         this.teamRepository       = teamRepository;
         this.teamMemberRepository = teamMemberRepository;
         this.teamService          = teamService;
+        this.storageDeletions      = storageDeletions;
     }
 
     // ── Create ────────────────────────────────────────────────────────────
@@ -224,6 +229,9 @@ public class ProjectServiceImpl implements ProjectService {
     public void deleteProject(UUID callerId, UUID projectId) {
         Project project = findProjectOrThrow(callerId, projectId);
         checkOwnerOrCreator(project, callerId);
+        teamRepository.findByIdForUpdate(project.getTeam().getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Project not found."));
+        storageDeletions.enqueueProject(projectId);
         taskRepository.deleteByProjectId(projectId);
         projectRepository.delete(project);
         log.info("Project {} and all its tasks deleted by user {}", projectId, callerId);

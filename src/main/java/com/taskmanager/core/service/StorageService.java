@@ -13,8 +13,7 @@ public interface StorageService {
     long storedBytes(String reference);
 
     /**
-     * Best-effort removal of a previously stored file by its storage reference.
-     * Never throws; failures are logged.
+     * Idempotent deletion of a stored object. Storage failures propagate to the retry worker.
      */
     void delete(String fileUrl);
 }

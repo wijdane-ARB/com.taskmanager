@@ -56,7 +56,8 @@ import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppC
         "spring.flyway.enabled=false",
         "jwt.secret=local-h2-test-only-signing-key-123456789012",
         "app.security.revocation-pub-sub=false",
-        "app.storage.team-quota-bytes=20"
+        "app.storage.team-quota-bytes=20",
+        "app.storage.cleanup-enabled=false"
 })
 class TaskUpdateTest {
 

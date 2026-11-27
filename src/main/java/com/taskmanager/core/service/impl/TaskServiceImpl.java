@@ -24,6 +24,7 @@ import com.taskmanager.core.repository.spec.TaskSpecification;
 import com.taskmanager.core.service.NotificationService;
 import com.taskmanager.core.service.TaskService;
 import com.taskmanager.core.service.TeamService;
+import com.taskmanager.core.service.StorageDeletionQueue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -63,6 +64,8 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class TaskServiceImpl implements TaskService {
 
+    private final StorageDeletionQueue storageDeletions;
+
     private static final Logger log = LoggerFactory.getLogger(TaskServiceImpl.class);
 
     private final TaskRepository    taskRepository;
@@ -84,6 +87,7 @@ public class TaskServiceImpl implements TaskService {
                            UserRepository userRepository,
                            TeamService teamService,
                            TeamRepository teamRepository,
+                           StorageDeletionQueue storageDeletions,
                            @org.springframework.beans.factory.annotation.Value("${app.storage.team-quota-bytes:104857600}") long quotaBytes,
                            com.taskmanager.core.repository.TeamMemberRepository teamMemberRepository,
                            NotificationService notificationService,
@@ -97,6 +101,7 @@ public class TaskServiceImpl implements TaskService {
         this.userRepository    = userRepository;
         this.teamService       = teamService;
         this.teamRepository = teamRepository;
+        this.storageDeletions = storageDeletions;
         if (quotaBytes <= 0) throw new IllegalArgumentException("Team attachment quota must be positive.");
         this.quotaBytes = quotaBytes;
         this.teamMemberRepository = teamMemberRepository;
@@ -655,6 +660,18 @@ public class TaskServiceImpl implements TaskService {
         if (name == null || name.isBlank()) name = "unnamed_file";
         name = name.substring(0, Math.min(name.length(), 255));
         String reference = storageService.store(taskId, file, verifiedType);
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status != STATUS_ROLLED_BACK) return;
+                        try {
+                            storageService.delete(reference);
+                        } catch (RuntimeException e) {
+                            storageDeletions.enqueueAfterRollback(reference);
+                        }
+                    }
+                });
         var attachment = new com.taskmanager.core.entity.Attachment(task, name, reference, file.getSize());
         attachmentRepository.saveAndFlush(attachment);
         task.getAttachments().add(attachment);
@@ -684,15 +701,8 @@ public class TaskServiceImpl implements TaskService {
         task.getAttachments().remove(attachment);
         attachmentRepository.delete(attachment);
         
-        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-            new org.springframework.transaction.support.TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    storageService.delete(fileUrl);
-                }
-            }
-        );
-        
+        storageDeletions.enqueueAttachment(fileUrl);
+
         logActivity(task, callerId, "ATTACHMENT_REMOVED", "Attachment removed");
         broadcastTaskChange(task, "TASK_UPDATED");
     }

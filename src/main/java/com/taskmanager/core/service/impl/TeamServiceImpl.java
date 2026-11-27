@@ -19,6 +19,7 @@ import com.taskmanager.core.repository.TeamRepository;
 import com.taskmanager.core.repository.UserRepository;
 import com.taskmanager.core.service.EmailService;
 import com.taskmanager.core.service.TeamService;
+import com.taskmanager.core.service.StorageDeletionQueue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -48,6 +49,8 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 public class TeamServiceImpl implements TeamService {
 
+    private final StorageDeletionQueue storageDeletions;
+
     private static final Logger log = LoggerFactory.getLogger(TeamServiceImpl.class);
 
     private final TeamRepository teamRepository;
@@ -61,6 +64,7 @@ public class TeamServiceImpl implements TeamService {
 
     public TeamServiceImpl(
             TeamRepository teamRepository,
+            StorageDeletionQueue storageDeletions,
             TeamMemberRepository teamMemberRepository,
             TeamInviteRepository teamInviteRepository,
             UserRepository userRepository,
@@ -70,6 +74,7 @@ public class TeamServiceImpl implements TeamService {
             org.springframework.context.ApplicationEventPublisher eventPublisher
     ) {
         this.teamRepository = teamRepository;
+        this.storageDeletions = storageDeletions;
         this.teamMemberRepository = teamMemberRepository;
         this.teamInviteRepository = teamInviteRepository;
         this.userRepository = userRepository;
@@ -200,6 +205,9 @@ public class TeamServiceImpl implements TeamService {
         if (!team.getOwner().getId().equals(callerId)) {
             throw new ForbiddenException("Only the team owner can delete the team.");
         }
+        teamRepository.findByIdForUpdate(teamId)
+                .orElseThrow(() -> new ResourceNotFoundException("Team not found."));
+        storageDeletions.enqueueTeam(teamId);
         teamRepository.delete(team);
         log.info("Team {} deleted by owner {}", teamId, callerId);
     }
