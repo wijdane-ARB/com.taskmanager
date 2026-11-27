@@ -90,11 +90,17 @@ class TeamWebSocketAccessTest extends DisposableInfrastructure {
             owner.subscribe(removedTeamTopic);
             awaitSubscriptions(removedTeamTopic, 3);
 
+            long assignedVersion = entityManager.find(Task.class, teams.removedTeamTaskId()).getVersion();
             removeMember(teams, ownerToken);
             CloseStatus expected = CloseStatus.POLICY_VIOLATION.withReason("Team membership changed");
             assertThat(upgradeAuthenticated.closed.get(TIMEOUT.toSeconds(), SECONDS)).isEqualTo(expected);
             assertThat(stompAuthenticated.closed.get(TIMEOUT.toSeconds(), SECONDS)).isEqualTo(expected);
-            assertThat(entityManager.find(Task.class, teams.removedTeamTaskId()).getAssignee()).isNull();
+            Task unassigned = entityManager.find(Task.class, teams.removedTeamTaskId());
+            assertThat(unassigned.getAssignee()).isNull();
+            assertThat(unassigned.getVersion()).isEqualTo(assignedVersion + 1);
+            given().port(port).auth().oauth2(ownerToken).contentType(ContentType.JSON)
+                    .body(Map.of("title", "Edit from a stale cache", "version", assignedVersion))
+                    .patch("/api/v1/tasks/{taskId}", teams.removedTeamTaskId()).then().statusCode(409);
 
             updateTask(ownerToken, teams.removedTeamTaskId(), "Update for owner");
             assertThat(owner.nextFrame()).startsWith("MESSAGE\n").contains("TASK_UPDATED", "Update for owner");

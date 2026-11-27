@@ -147,6 +147,7 @@ class TaskUpdateTest {
         List<UUID> firstOccurrences = pendingOccurrenceIds(groupId);
         assertThat(firstOccurrences).hasSize(1);
         UUID oldOccurrenceId = firstOccurrences.getFirst();
+        long occurrenceVersion = entityManager.find(Task.class, oldOccurrenceId).getVersion();
         long completedVersion = entityManager.find(Task.class, taskId).getVersion();
 
         mvc.perform(patch("/api/v1/tasks/{taskId}", taskId)
@@ -158,7 +159,9 @@ class TaskUpdateTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("REOPENED"));
 
-        assertThat(entityManager.find(Task.class, oldOccurrenceId).getStatus()).isEqualTo(TaskStatus.CANCELLED);
+        Task cancelled = entityManager.find(Task.class, oldOccurrenceId);
+        assertThat(cancelled.getStatus()).isEqualTo(TaskStatus.CANCELLED);
+        assertThat(cancelled.getVersion()).isEqualTo(occurrenceVersion + 1);
         assertThat(pendingOccurrenceIds(groupId)).isEmpty();
 
         completeTask(mvc, token, taskId);
