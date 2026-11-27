@@ -12,6 +12,7 @@ import com.taskmanager.core.exception.ResourceNotFoundException;
 import com.taskmanager.core.exception.ForbiddenException;
 import com.taskmanager.core.exception.UnauthorizedAccessException;
 import com.taskmanager.core.repository.ChatMessageRepository;
+import com.taskmanager.core.repository.ChatReadPositions;
 import com.taskmanager.core.repository.TeamRepository;
 import com.taskmanager.core.repository.UserRepository;
 import com.taskmanager.core.service.TeamService;
@@ -25,6 +26,8 @@ import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -67,6 +70,7 @@ public class ChatController {
     private final TeamRepository teamRepository;
     private final ChatMessageRepository chatMessageRepository;
     private final TeamService teamService;
+    private final ChatReadPositions readPositions;
     private final LettuceBasedProxyManager<byte[]> proxyManager;
 
     public ChatController(SimpMessagingTemplate messagingTemplate,
@@ -74,12 +78,14 @@ public class ChatController {
                           TeamRepository teamRepository,
                           ChatMessageRepository chatMessageRepository,
                           TeamService teamService,
+                          ChatReadPositions readPositions,
                           LettuceBasedProxyManager<byte[]> proxyManager) {
         this.messagingTemplate = messagingTemplate;
         this.userRepository = userRepository;
         this.teamRepository = teamRepository;
         this.chatMessageRepository = chatMessageRepository;
         this.teamService = teamService;
+        this.readPositions = readPositions;
         this.proxyManager = proxyManager;
     }
 
@@ -215,7 +221,7 @@ public class ChatController {
 
         List<ChatMessage> messages = (before != null)
                 ? chatMessageRepository.findByTeamIdAndTimestampLessThanOrderByTimestampDesc(teamId, before, limit)
-                : chatMessageRepository.findByTeamIdOrderByTimestampDesc(teamId, limit);
+                : chatMessageRepository.findByTeamIdOrderByChannelPositionDesc(teamId, limit);
 
         List<ChatMessageResponse> history = messages.stream()
                 .map(msg -> new ChatMessageResponse(
@@ -232,6 +238,21 @@ public class ChatController {
         // Reverse so the client receives them chronologically (oldest at index 0, newest at end)
         Collections.reverse(history);
 
+        if (before == null && !messages.isEmpty()) {
+            readPositions.advance(currentUserId, teamId, messages.getFirst().getId());
+        }
         return ResponseEntity.ok(ApiResponse.ok(history));
     }
+    @PostMapping("/api/v1/teams/{teamId}/messages/read")
+    public ResponseEntity<Void> markRead(
+            @AuthenticationPrincipal UUID currentUserId,
+            @PathVariable UUID teamId,
+            @Valid @RequestBody ReadPosition request) {
+        if (!readPositions.advance(currentUserId, teamId, request.messageId())) {
+            throw new ResourceNotFoundException("Message not found.");
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    public record ReadPosition(@jakarta.validation.constraints.NotNull UUID messageId) {}
 }

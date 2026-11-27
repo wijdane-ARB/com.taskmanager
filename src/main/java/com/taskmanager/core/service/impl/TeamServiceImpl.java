@@ -54,6 +54,7 @@ public class TeamServiceImpl implements TeamService {
     private static final Logger log = LoggerFactory.getLogger(TeamServiceImpl.class);
 
     private final TeamRepository teamRepository;
+    private final com.taskmanager.core.repository.ChatReadPositions chatReadPositions;
     private final TeamMemberRepository teamMemberRepository;
     private final TeamInviteRepository teamInviteRepository;
     private final UserRepository userRepository;
@@ -64,6 +65,7 @@ public class TeamServiceImpl implements TeamService {
 
     public TeamServiceImpl(
             TeamRepository teamRepository,
+            com.taskmanager.core.repository.ChatReadPositions chatReadPositions,
             StorageDeletionQueue storageDeletions,
             TeamMemberRepository teamMemberRepository,
             TeamInviteRepository teamInviteRepository,
@@ -74,6 +76,7 @@ public class TeamServiceImpl implements TeamService {
             org.springframework.context.ApplicationEventPublisher eventPublisher
     ) {
         this.teamRepository = teamRepository;
+        this.chatReadPositions = chatReadPositions;
         this.storageDeletions = storageDeletions;
         this.teamMemberRepository = teamMemberRepository;
         this.teamInviteRepository = teamInviteRepository;
@@ -155,7 +158,7 @@ public class TeamServiceImpl implements TeamService {
         List<UUID> teamIds = teamMemberRepository.findTeamIdsForUser(userId);
                 
         if (teamIds.isEmpty()) {
-            return Map.of("activeTasks", 0, "completedTasks", 0, "overdueTasks", 0, "completionRate", 0);
+            return Map.of("activeTasks", 0, "completedTasks", 0, "overdueTasks", 0, "completionRate", 0, "unreadCounts", Map.of());
         }
         
         long activeTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds, List.of(
@@ -176,12 +179,8 @@ public class TeamServiceImpl implements TeamService {
         summary.put("overdueTasks", overdueTasks);
         summary.put("completionRate", completionRate);
         
-        Map<String, Integer> unreadCounts = new java.util.HashMap<>();
-        for (UUID tId : teamIds) {
-            unreadCounts.put(tId.toString(), 0);
-        }
-        summary.put("unreadCounts", unreadCounts);
-        
+        summary.put("unreadCounts", chatReadPositions.unreadByTeam(userId));
+
         return summary;
     }
 

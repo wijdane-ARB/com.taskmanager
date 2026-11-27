@@ -16,7 +16,7 @@ public interface ChatMessageRepository extends JpaRepository<ChatMessage, UUID> 
 
     // Initial load: gets the latest messages
     @EntityGraph(attributePaths = {"sender"})
-    List<ChatMessage> findByTeamIdOrderByTimestampDesc(UUID teamId, Pageable pageable);
+    List<ChatMessage> findByTeamIdOrderByChannelPositionDesc(UUID teamId, Pageable pageable);
 
     // Cursor load: gets messages strictly older than the provided timestamp
     @EntityGraph(attributePaths = {"sender"})
