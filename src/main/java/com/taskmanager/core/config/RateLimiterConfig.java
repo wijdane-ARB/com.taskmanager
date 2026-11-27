@@ -30,7 +30,8 @@ public class RateLimiterConfig {
         RedisURI.Builder builder = RedisURI.builder()
                 .withHost(redisHost)
                 .withPort(redisPort)
-                .withSsl(redisSsl);
+                .withSsl(redisSsl)
+                .withTimeout(Duration.ofSeconds(2));
 
         if (redisPassword != null && !redisPassword.isBlank()) {
             builder.withPassword(redisPassword.toCharArray());
