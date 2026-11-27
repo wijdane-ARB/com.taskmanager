@@ -72,7 +72,7 @@ public class ProjectServiceImpl implements ProjectService {
             throw new ResourceNotFoundException("Team not found.");
         }
 
-        Team team = teamRepository.findById(teamId)
+        Team team = teamRepository.findByIdForUpdate(teamId)
                 .orElseThrow(() -> new ResourceNotFoundException("Team not found."));
         User createdBy = findUserOrThrow(callerId);
 
@@ -185,15 +185,20 @@ public class ProjectServiceImpl implements ProjectService {
     @Override
     @Transactional
     public ProjectResponse reactivateProject(UUID callerId, UUID projectId) {
+        UUID teamId = projectRepository.findTeamIdByProjectId(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project not found."));
+        if (!teamService.hasTeamAccess(teamId, callerId)) {
+            throw new ResourceNotFoundException("Project not found.");
+        }
+        Team team = teamRepository.findByIdForUpdate(teamId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project not found."));
         Project project = findProjectOrThrow(callerId, projectId);
         checkOwnerOrCreator(project, callerId);
-        UUID teamId = project.getTeam().getId();
 
         if (project.getStatus() == ProjectStatus.ACTIVE) {
             throw new IllegalStateException("Project is already active.");
         }
 
-        Team team = project.getTeam();
         if (!team.getOwner().isProSubscriber()) {
             long activeCount = projectRepository.countByTeamIdAndStatus(teamId, ProjectStatus.ACTIVE);
             if (activeCount >= FREE_TIER_PROJECT_LIMIT) {
