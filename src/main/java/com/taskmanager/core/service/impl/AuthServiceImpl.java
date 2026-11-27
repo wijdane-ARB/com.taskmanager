@@ -12,6 +12,11 @@ import com.taskmanager.core.entity.VerificationCode;
 import com.taskmanager.core.enums.VerificationCodeType;
 import com.taskmanager.core.event.AccessSessionsRevoked;
 import com.taskmanager.core.event.SendEmailEvent;
+import com.taskmanager.core.event.PasswordResetRequested;
+import com.taskmanager.core.service.EmailService;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.event.TransactionalEventListener;
 import com.taskmanager.core.exception.InvalidCodeException;
 import com.taskmanager.core.exception.UnauthorizedAccessException;
 import com.taskmanager.core.repository.RefreshTokenRepository;
@@ -65,6 +70,7 @@ public class AuthServiceImpl implements AuthService {
     private final JwtService jwtService;
     private final PasswordEncoder passwordEncoder;
     private final TeamService teamService;
+    private final EmailService emailService;
     private final GoogleIdTokenVerifier googleIdTokenVerifier;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     private final String dummyHash;
@@ -77,6 +83,7 @@ public class AuthServiceImpl implements AuthService {
             JwtService jwtService,
             PasswordEncoder passwordEncoder,
             TeamService teamService,
+            EmailService emailService,
             GoogleIdTokenVerifier googleIdTokenVerifier,
             org.springframework.context.ApplicationEventPublisher eventPublisher
     ) {
@@ -87,6 +94,7 @@ public class AuthServiceImpl implements AuthService {
         this.jwtService                 = jwtService;
         this.passwordEncoder            = passwordEncoder;
         this.teamService                = teamService;
+        this.emailService               = emailService;
         this.googleIdTokenVerifier      = googleIdTokenVerifier;
         this.eventPublisher             = eventPublisher;
         this.dummyHash                  = passwordEncoder.encode("dummy-password-for-timing");
@@ -320,8 +328,9 @@ public class AuthServiceImpl implements AuthService {
             code = generateSixDigitCode();
             hash = hashSignupCode(request.attemptId(), code);
         } while (attempt.matchesCode(hash));
-        attempt.replaceCode(hash, codeExpiry(now));
-        sendSignupCode(email, attempt.getDisplayName(), code);
+        if (emailService.sendVerificationCode(email, attempt.getDisplayName(), code)) {
+            attempt.replaceCode(hash, codeExpiry(Instant.now()));
+        }
     }
 
     private Optional<User> createVerifiedUser(String email, String displayName, String passwordHash) {
@@ -356,10 +365,15 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public void forgotPassword(ForgotPasswordRequest request) {
-        String normalizedEmail = normalizeEmail(request.email());
-        userRepository.findByEmailForUpdate(normalizedEmail)
-                .filter(User::isEmailVerified)
-                .ifPresent(user -> issueAndSendCode(user, VerificationCodeType.PASSWORD_RESET));
+        eventPublisher.publishEvent(new PasswordResetRequested(normalizeEmail(request.email())));
+    }
+
+    @Async("mailExecutor")
+    @TransactionalEventListener
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void deliverPasswordReset(PasswordResetRequested request) {
+        userRepository.findByEmailForUpdate(request.email()).filter(User::isEmailVerified)
+                .ifPresent(user -> issuePasswordReset(user));
     }
 
     @Override
@@ -468,22 +482,21 @@ public class AuthServiceImpl implements AuthService {
         return sb.toString();
     }
 
-    private void issueAndSendCode(User user, VerificationCodeType type) {
-        verificationCodeRepository.invalidateAllForUser(user.getId(), type);
+    private void issuePasswordReset(User user) {
+        VerificationCodeType type = VerificationCodeType.PASSWORD_RESET;
+        String previous = verificationCodeRepository.findTopByUserIdAndTypeAndUsedFalseOrderByCreatedAtDesc(
+                user.getId(), type).map(VerificationCode::getCode).orElse(null);
+        String raw;
+        String hash;
+        do {
+            raw = generateSixDigitCode();
+            hash = hashCode(user.getId(), type, raw);
+        } while (hash.equals(previous));
 
-        String rawCode = generateSixDigitCode();
-        String hashedCode = hashCode(user.getId(), type, rawCode);
-        Instant expiresAt = Instant.now().plusSeconds(codeExpiryMinutes * 60L);
-
-        VerificationCode vc = new VerificationCode(user, hashedCode, type, expiresAt);
-        verificationCodeRepository.save(vc);
-
-        var emailType = type == VerificationCodeType.EMAIL_VERIFICATION
-                ? com.taskmanager.core.event.SendEmailEvent.EmailType.VERIFICATION_CODE
-                : com.taskmanager.core.event.SendEmailEvent.EmailType.PASSWORD_RESET_CODE;
-
-        eventPublisher.publishEvent(new com.taskmanager.core.event.SendEmailEvent(
-                user.getEmail(), user.getDisplayName(), rawCode, emailType));
+        if (emailService.sendPasswordResetCode(user.getEmail(), user.getDisplayName(), raw)) {
+            verificationCodeRepository.invalidateAllForUser(user.getId(), type);
+            verificationCodeRepository.save(new VerificationCode(user, hash, type, codeExpiry(Instant.now())));
+        }
     }
 
     private static String normalizeEmail(String email) {

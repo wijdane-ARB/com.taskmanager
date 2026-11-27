@@ -84,6 +84,12 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
 
     @BeforeEach
     void setup() {
+        when(emailService.sendVerificationCode(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> { mail.codes.put(call.getArgument(0), call.getArgument(2)); return true; });
+        when(emailService.sendPasswordResetCode(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> { mail.codes.put(call.getArgument(0), call.getArgument(2)); return true; });
         mvc = standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 
@@ -229,6 +235,7 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
                 Integer.class, userId)).isEqualTo(1);
 
         authService.forgotPassword(new ForgotPasswordRequest(email));
+        awaitMail(email);
         String code = mail.code(email);
         String otherPassword = "Other@Password789";
         var reset = concurrently(
@@ -267,6 +274,7 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
         String resetEmail = newAddress();
         UUID userId = seedUser(resetEmail, true);
         authService.forgotPassword(new ForgotPasswordRequest(resetEmail));
+        awaitMail(resetEmail);
         String wrongResetCode = differentCode(mail.code(resetEmail));
 
         var ready = new CountDownLatch(4);
@@ -359,6 +367,38 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
         when(googleVerifier.verify(rawToken)).thenReturn(token);
     }
 
+    @Test
+    void failedResendKeepsThePreviousSignupCodeRedeemable() throws Exception {
+        String email = newAddress();
+        UUID attempt = register(email, "Resend test", PASSWORD);
+        String code = mail.code(email);
+        when(emailService.sendVerificationCode(org.mockito.ArgumentMatchers.eq(email),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString())).thenReturn(false);
+        resend(email, attempt).andExpect(status().isOk());
+        verify(email, attempt, code).andExpect(status().isOk());
+    }
+
+    @Test
+    void failedResetDeliveryKeepsThePreviousResetCodeRedeemable() {
+        String email = newAddress();
+        seedUser(email, true);
+        authService.forgotPassword(new ForgotPasswordRequest(email));
+        awaitMail(email);
+        String code = mail.code(email);
+        var attempted = new CountDownLatch(1);
+        when(emailService.sendPasswordResetCode(org.mockito.ArgumentMatchers.eq(email),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> { attempted.countDown(); return false; });
+        authService.forgotPassword(new ForgotPasswordRequest(email));
+        org.awaitility.Awaitility.await().until(() -> attempted.getCount() == 0);
+        authService.resetPassword(new ResetPasswordRequest(email, code, NEW_PASSWORD));
+    }
+
+    private void awaitMail(String email) {
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10))
+                .until(() -> mail.code(email) != null);
+    }
+
     private List<Boolean> verifyConcurrently(VerifyEmailRequest first, VerifyEmailRequest second) throws Exception {
         return concurrently(() -> tryVerify(first), () -> tryVerify(second));
     }
@@ -435,8 +475,7 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
 
         @EventListener
         void capture(SendEmailEvent event) {
-            if (event.type() == SendEmailEvent.EmailType.VERIFICATION_CODE
-                    || event.type() == SendEmailEvent.EmailType.PASSWORD_RESET_CODE) {
+            if (event.type() == SendEmailEvent.EmailType.VERIFICATION_CODE) {
                 codes.put(event.toEmail(), event.extra());
             }
         }

@@ -126,6 +126,12 @@
             <artifactId>spring-boot-starter-mail</artifactId>
         </dependency>
 
+        <!-- SMTP return codes used to distinguish retryable delivery failures. -->
+        <dependency>
+            <groupId>org.eclipse.angus</groupId>
+            <artifactId>angus-mail</artifactId>
+        </dependency>
+
         <!-- Google Auth -->
         <dependency>
             <groupId>com.google.api-client</groupId>

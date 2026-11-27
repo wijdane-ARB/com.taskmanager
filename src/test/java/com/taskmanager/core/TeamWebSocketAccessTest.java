@@ -4,7 +4,6 @@ import com.taskmanager.core.dto.request.ForgotPasswordRequest;
 import com.taskmanager.core.dto.request.LoginRequest;
 import com.taskmanager.core.dto.request.ResetPasswordRequest;
 import com.taskmanager.core.dto.response.AuthResponse;
-import com.taskmanager.core.event.SendEmailEvent;
 import com.taskmanager.core.service.AuthService;
 import com.taskmanager.core.service.EmailService;
 import com.taskmanager.core.entity.Project;
@@ -21,7 +20,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -150,7 +148,14 @@ class TeamWebSocketAccessTest extends DisposableInfrastructure {
         AuthResponse initial = login(account.email());
         try (HttpClient client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
              StompConnection socket = connect(client, initial.accessToken(), null)) {
+            org.mockito.Mockito.when(emailService.sendPasswordResetCode(
+                    org.mockito.ArgumentMatchers.eq(account.email()), org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> {
+                        resetMail.codes.put(account.email(), call.getArgument(2));
+                        return true;
+                    });
             authService.forgotPassword(new ForgotPasswordRequest(account.email()));
+            await().atMost(TIMEOUT).until(() -> resetMail.codes.containsKey(account.email()));
             authService.resetPassword(new ResetPasswordRequest(
                     account.email(), resetMail.codes.get(account.email()), "Updated@Test456"));
             assertRevoked(client, socket, initial.accessToken());
@@ -221,10 +226,6 @@ class TeamWebSocketAccessTest extends DisposableInfrastructure {
     static class PasswordResetMail {
         private final Map<String, String> codes = new ConcurrentHashMap<>();
 
-        @EventListener
-        void capture(SendEmailEvent event) {
-            if (event.type() == SendEmailEvent.EmailType.PASSWORD_RESET_CODE) codes.put(event.toEmail(), event.extra());
-        }
     }
 
     private Teams createTeams() {
