@@ -430,7 +430,7 @@ public class TaskServiceImpl implements TaskService {
             task.setDueDate(request.dueDate());
         }
 
-        Task saved = taskRepository.save(task);
+        Task saved = taskRepository.saveAndFlush(task);
         logActivity(saved, callerId, "RESCHEDULED", "Task rescheduled");
         broadcastTaskChange(saved, "TASK_UPDATED");
         return TaskResponse.from(saved);
@@ -474,7 +474,7 @@ public class TaskServiceImpl implements TaskService {
             handleRecurringTask(task);
         }
 
-        Task saved = taskRepository.save(task);
+        Task saved = taskRepository.saveAndFlush(task);
         logActivity(saved, callerId, "COMPLETED", "Task completed");
         log.info("Task {} completed at {} for user {}", saved.getId(), saved.getCompletedAt(), callerId);
         broadcastTaskChange(saved, "TASK_UPDATED");
@@ -546,7 +546,7 @@ public class TaskServiceImpl implements TaskService {
         }
         reopenCompletedTask(task);
 
-        Task saved = taskRepository.save(task);
+        Task saved = taskRepository.saveAndFlush(task);
         logActivity(saved, callerId, "REOPENED", "Task reopened");
         log.info("Task {} reopened (total reopens: {}) for user {}", saved.getId(), saved.getReopenedCount(), callerId);
         broadcastTaskChange(saved, "TASK_UPDATED");
@@ -573,7 +573,7 @@ public class TaskServiceImpl implements TaskService {
         if (task.getDueDate() != null) {
             task.setDueDate(task.getDueDate().plus(1, java.time.temporal.ChronoUnit.DAYS));
         }
-        Task saved = taskRepository.save(task);
+        Task saved = taskRepository.saveAndFlush(task);
         logActivity(saved, callerId, "SNOOZED", "Task snoozed");
         broadcastTaskChange(saved, "TASK_UPDATED");
         return TaskResponse.from(saved);

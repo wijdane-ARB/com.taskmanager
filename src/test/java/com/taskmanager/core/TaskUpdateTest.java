@@ -97,6 +97,45 @@ class TaskUpdateTest {
     }
 
     @Test
+    void statusAndSchedulingMutationsReturnAndBroadcastTheStoredVersion() throws Exception {
+        Task task = createTask(null);
+        UUID id = task.getId();
+        String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
+        MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
+
+        long completed = mutate(mvc, token, post("/api/v1/tasks/{taskId}/complete", id));
+        assertThat(completed).isEqualTo(entityManager.find(Task.class, id).getVersion())
+                .isGreaterThan(task.getVersion());
+        long edited = editTitle(mvc, token, id, "Edit after completion", completed);
+        assertThat(edited).isGreaterThan(completed);
+
+        long reopened = mutate(mvc, token, post("/api/v1/tasks/{taskId}/reopen", id));
+        assertThat(reopened).isEqualTo(entityManager.find(Task.class, id).getVersion()).isGreaterThan(edited);
+        long snoozed = mutate(mvc, token, post("/api/v1/tasks/{taskId}/snooze", id));
+        assertThat(snoozed).isEqualTo(entityManager.find(Task.class, id).getVersion()).isGreaterThan(reopened);
+        long scheduled = mutate(mvc, token, patch("/api/v1/tasks/{taskId}/reschedule", id)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"dueDate\":\"2031-12-01T09:00:00Z\"}"));
+        assertThat(scheduled).isEqualTo(entityManager.find(Task.class, id).getVersion()).isGreaterThan(snoozed);
+
+        String destination = "/topic/teams/" + task.getProject().getTeam().getId() + "/tasks";
+        ArgumentCaptor<Object> messages = ArgumentCaptor.forClass(Object.class);
+        verify(messagingTemplate, times(5)).convertAndSend(
+                eq(destination), messages.capture(), ArgumentMatchers.<Map<String, Object>>isNull());
+        assertThat(messages.getAllValues())
+                .extracting(message -> (TaskResponse) ((Map<?, ?>) message).get("task"))
+                .extracting(TaskResponse::version)
+                .containsExactly(completed, edited, reopened, snoozed, scheduled);
+    }
+
+    private long mutate(MockMvc mvc, String token,
+                        org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request) throws Exception {
+        String json = mvc.perform(request.header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return JsonPath.from(json).getLong("data.version");
+    }
+
+    @Test
     void patchReopenCancelsOldOccurrenceBeforeCompletingAgain() throws Exception {
         Task task = createTask("DAILY");
         UUID taskId = task.getId();
