@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -403,7 +404,7 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
-    public List<TaskResponse> getCalendarTasks(UUID callerId, UUID teamId, Instant start, Instant end, boolean mineOnly) {
+    public Slice<TaskResponse> getCalendarTasks(UUID callerId, UUID teamId, Instant start, Instant end, boolean mineOnly, Pageable pageable) {
         if (!teamService.hasTeamAccess(teamId, callerId)) {
             throw new ForbiddenException("You do not have access to this team.");
         }
@@ -417,15 +418,10 @@ public class TaskServiceImpl implements TaskService {
             }
         }
         
-        Pageable limit = org.springframework.data.domain.PageRequest.of(0, 1000);
-        List<Task> tasks;
-        if (mineOnly) {
-            tasks = taskRepository.findCalendarTasksForUser(callerId, teamId, start, end, limit);
-        } else {
-            tasks = taskRepository.findCalendarTasksForTeam(teamId, start, end, limit);
-        }
-        
-        return tasks.stream().map(TaskResponse::from).collect(Collectors.toList());
+        Slice<Task> tasks = mineOnly
+                ? taskRepository.findCalendarTasksForUser(callerId, teamId, start, end, pageable)
+                : taskRepository.findCalendarTasksForTeam(teamId, start, end, pageable);
+        return tasks.map(TaskResponse::from);
     }
 
     @Override

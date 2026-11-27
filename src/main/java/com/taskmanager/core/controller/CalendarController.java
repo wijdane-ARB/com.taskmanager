@@ -7,6 +7,7 @@ import com.taskmanager.core.service.TaskService;
 import com.taskmanager.core.util.CalendarRange;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -51,7 +52,9 @@ public class CalendarController {
             @RequestHeader(value = "X-Timezone", required = false) String tzHeader,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to,
-            @RequestParam(defaultValue = "false") boolean mine
+            @RequestParam(defaultValue = "false") boolean mine,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "1000") int size
     ) {
         Instant start;
         Instant end;
@@ -73,8 +76,13 @@ public class CalendarController {
             end = range.to();
         }
 
-        return ResponseEntity.ok(ApiResponse.ok(
-                taskService.getCalendarTasks(currentUserId, teamId, start, end, mine)));
+        if (page < 0 || size < 1 || size > 1000 || (long) page * size > Integer.MAX_VALUE - size) {
+            throw new IllegalArgumentException("Calendar page must be nonnegative and size must be between 1 and 1000.");
+        }
+        var tasks = taskService.getCalendarTasks(currentUserId, teamId, start, end, mine, PageRequest.of(page, size));
+        var response = ResponseEntity.ok().header("X-Has-More", Boolean.toString(tasks.hasNext()));
+        if (tasks.hasNext()) response.header("X-Next-Page", Integer.toString(page + 1));
+        return response.body(ApiResponse.ok(tasks.getContent()));
     }
 
     @PatchMapping("/tasks/{taskId}/reschedule")

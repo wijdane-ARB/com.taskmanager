@@ -4,6 +4,7 @@ import com.taskmanager.core.entity.Task;
 import com.taskmanager.core.enums.TaskStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
@@ -146,9 +147,9 @@ public interface TaskRepository extends JpaRepository<Task, UUID>,
             OR
             (t.scheduledTime IS NULL AND t.dueDate IS NOT NULL AND t.dueDate >= :start AND t.dueDate < :end)
           )
-        ORDER BY t.scheduledTime ASC, t.dueDate ASC
+        ORDER BY t.scheduledTime ASC, t.dueDate ASC, t.id ASC
         """)
-    List<Task> findCalendarTasksForUser(@Param("userId") UUID userId,
+    Slice<Task> findCalendarTasksForUser(@Param("userId") UUID userId,
                                         @Param("teamId") UUID teamId,
                                         @Param("start") Instant start,
                                         @Param("end") Instant end,
@@ -164,9 +165,9 @@ public interface TaskRepository extends JpaRepository<Task, UUID>,
             OR
             (t.scheduledTime IS NULL AND t.dueDate IS NOT NULL AND t.dueDate >= :start AND t.dueDate < :end)
           )
-        ORDER BY t.scheduledTime ASC, t.dueDate ASC
+        ORDER BY t.scheduledTime ASC, t.dueDate ASC, t.id ASC
         """)
-    List<Task> findCalendarTasksForTeam(@Param("teamId") UUID teamId,
+    Slice<Task> findCalendarTasksForTeam(@Param("teamId") UUID teamId,
                                         @Param("start") Instant start,
                                         @Param("end") Instant end,
                                         Pageable pageable);

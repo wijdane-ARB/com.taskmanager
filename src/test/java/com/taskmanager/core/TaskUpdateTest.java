@@ -40,8 +40,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup;
@@ -256,6 +258,40 @@ class TaskUpdateTest {
         assertThat(monday.getDueDate()).isEqualTo(gap.plusDays(1).atTime(anchor).atZone(zone).toInstant());
         assertThat(monday.getScheduledTime()).isEqualTo(monday.getDueDate());
         assertThat(monday.getRecurrenceTimeZone()).isEqualTo(zone.getId());
+    }
+
+    @Test
+    void calendarPreservesTheListContractAndExposesTheNextPage() throws Exception {
+        Task task = createTask(null);
+        Instant due = Instant.parse("2035-11-14T10:00:00Z");
+        new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+            User user = entityManager.getReference(User.class, task.getCreator().getId());
+            Project project = entityManager.getReference(Project.class, task.getProject().getId());
+            for (int i = 0; i < 1_002; i++) {
+                Task calendarTask = new Task("Calendar task " + i, null, user, project);
+                calendarTask.setDueDate(due);
+                entityManager.persist(calendarTask);
+            }
+        });
+        String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
+        MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
+        String path = "/api/v1/calendar?teamId=" + task.getProject().getTeam().getId()
+                + "&from=2035-11-14T00:00:00Z&to=2035-11-15T00:00:00Z";
+
+        String first = mvc.perform(get(path).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Has-More", "true"))
+                .andExpect(header().string("X-Next-Page", "1"))
+                .andReturn().getResponse().getContentAsString();
+        String second = mvc.perform(get(path + "&page=1").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Has-More", "false"))
+                .andExpect(header().doesNotExist("X-Next-Page"))
+                .andReturn().getResponse().getContentAsString();
+        var firstIds = JsonPath.from(first).getList("data.id", String.class);
+        var secondIds = JsonPath.from(second).getList("data.id", String.class);
+        assertThat(firstIds).hasSize(1000).doesNotContainAnyElementsOf(secondIds);
+        assertThat(secondIds).hasSize(2);
     }
 
     private List<UUID> pendingOccurrenceIds(UUID groupId) {
