@@ -1,5 +1,12 @@
 package com.taskmanager.core;
 
+import com.taskmanager.core.dto.request.ForgotPasswordRequest;
+import com.taskmanager.core.dto.request.LoginRequest;
+import com.taskmanager.core.dto.request.ResetPasswordRequest;
+import com.taskmanager.core.dto.response.AuthResponse;
+import com.taskmanager.core.event.SendEmailEvent;
+import com.taskmanager.core.service.AuthService;
+import com.taskmanager.core.service.EmailService;
 import com.taskmanager.core.entity.Project;
 import com.taskmanager.core.entity.Task;
 import com.taskmanager.core.entity.Team;
@@ -11,6 +18,14 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.event.EventListener;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
@@ -30,6 +45,7 @@ import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 
 import static io.restassured.RestAssured.given;
@@ -39,7 +55,8 @@ import static org.awaitility.Awaitility.await;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class TeamWebSocketAccessTest extends DisposableInfrastructure {
-    private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration TIMEOUT = Duration.ofSeconds(15);
+    private static final String PASSWORD = "Disposable@Test123";
 
     @LocalServerPort
     private int port;
@@ -59,8 +76,8 @@ class TeamWebSocketAccessTest extends DisposableInfrastructure {
     @Test
     void removalClosesBothMemberConnectionsAndRetryLeavesNewConnectionOpen() throws Exception {
         Teams teams = createTeams();
-        String ownerToken = jwtService.generateAccessToken(teams.ownerId());
-        String memberToken = jwtService.generateAccessToken(teams.memberId());
+        String ownerToken = jwtService.generateAccessToken(teams.ownerId(), 0);
+        String memberToken = jwtService.generateAccessToken(teams.memberId(), 0);
         String removedTeamTopic = taskTopic(teams.removedTeamId());
         String remainingTeamTopic = taskTopic(teams.remainingTeamId());
 
@@ -95,10 +112,121 @@ class TeamWebSocketAccessTest extends DisposableInfrastructure {
         }
     }
 
+    @Autowired private AuthService authService;
+    @Autowired private PasswordEncoder passwordEncoder;
+    @Autowired private PasswordResetMail resetMail;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private StringRedisTemplate redis;
+    @Value("${jwt.secret}") private String jwtSecret;
+    @MockitoBean private EmailService emailService;
+
+    @Test
+    void logoutRejectsItsOldTokenOnHttpAndStompAndClosesOpenSockets() throws Exception {
+        Account account = signupAccount();
+        AuthResponse initial = login(account.email());
+        AuthResponse otherSession = login(account.email());
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+             StompConnection socket = connect(client, null, initial.accessToken())) {
+            httpStatus(initial.accessToken(), 200);
+            given().port(port).contentType(ContentType.JSON)
+                    .body(Map.of("refreshToken", initial.refreshToken()))
+                    .post("/api/v1/auth/logout").then().statusCode(204);
+
+            assertRevoked(client, socket, initial.accessToken());
+            httpStatus(otherSession.accessToken(), 401);
+            httpStatus(login(account.email()).accessToken(), 200);
+        }
+    }
+
+    @Test
+    void aPasswordResetRevokesHttpAndStompAccess() throws Exception {
+        Account account = signupAccount();
+        AuthResponse initial = login(account.email());
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+             StompConnection socket = connect(client, initial.accessToken(), null)) {
+            authService.forgotPassword(new ForgotPasswordRequest(account.email()));
+            authService.resetPassword(new ResetPasswordRequest(
+                    account.email(), resetMail.codes.get(account.email()), "Updated@Test456"));
+            assertRevoked(client, socket, initial.accessToken());
+        }
+    }
+
+    @Test
+    void anIdleSocketClosesAsItsTokenExpires() throws Exception {
+        Account account = signupAccount();
+        String token = new JwtService(jwtSecret, 6).generateAccessToken(account.id(), 0);
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+             StompConnection socket = connect(client, null, token)) {
+            assertThat(socket.closed.get(TIMEOUT.toSeconds(), SECONDS).getCode()).isEqualTo(1008);
+            httpStatus(token, 401);
+        }
+    }
+
+    @Test
+    void aRevocationFromAnotherInstanceClosesTheSocket() throws Exception {
+        Account account = signupAccount();
+        String token = login(account.email()).accessToken();
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+             StompConnection socket = connect(client, null, token)) {
+            jdbc.update("UPDATE users SET access_token_version = 1 WHERE id = ?", account.id());
+            Long listeners = redis.convertAndSend("taskmanager:access-session-revocations", account.id() + ":1");
+            assertThat(listeners).isPositive();
+            assertRevoked(client, socket, token);
+        }
+    }
+
+    private Account signupAccount() {
+        return new TransactionTemplate(transactionManager).execute(status -> {
+            String email = UUID.randomUUID() + "@example.test";
+            User user = new User("Test Account", email, passwordEncoder.encode(PASSWORD));
+            user.setEmailVerified(true);
+            entityManager.persist(user);
+            return new Account(user.getId(), email);
+        });
+    }
+
+    private AuthResponse login(String email) {
+        return authService.login(new LoginRequest(email, PASSWORD), "test");
+    }
+
+    private void httpStatus(String token, int status) {
+        given().port(port).auth().oauth2(token).get("/api/v1/teams").then().statusCode(status);
+    }
+
+    private void assertRevoked(HttpClient client, StompConnection connection, String token) throws Exception {
+        assertThat(connection.closed.get(TIMEOUT.toSeconds(), SECONDS).getCode()).isEqualTo(1008);
+        httpStatus(token, 401);
+        try (StompConnection rejected = new StompConnection()) {
+            rejected.socket = client.newWebSocketBuilder().subprotocols("v12.stomp")
+                    .buildAsync(URI.create("ws://localhost:" + port + "/ws"), rejected)
+                    .get(TIMEOUT.toSeconds(), SECONDS);
+            rejected.send("CONNECT\naccept-version:1.2\nhost:localhost\nAuthorization:Bearer " + token + "\n\n");
+            assertThat(rejected.nextFrame()).startsWith("ERROR");
+        }
+    }
+
+    private record Account(UUID id, String email) {}
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class PasswordResetTestConfig {
+        @Bean PasswordResetMail passwordResetMail() { return new PasswordResetMail(); }
+    }
+
+    static class PasswordResetMail {
+        private final Map<String, String> codes = new ConcurrentHashMap<>();
+
+        @EventListener
+        void capture(SendEmailEvent event) {
+            if (event.type() == SendEmailEvent.EmailType.PASSWORD_RESET_CODE) codes.put(event.toEmail(), event.extra());
+        }
+    }
+
     private Teams createTeams() {
         return new TransactionTemplate(transactionManager).execute(status -> {
             User owner = new User("Owner", "owner-" + UUID.randomUUID() + "@example.com", "unused-hash");
             User member = new User("Member", "member-" + UUID.randomUUID() + "@example.com", "unused-hash");
+            owner.setEmailVerified(true);
+            member.setEmailVerified(true);
             entityManager.persist(owner);
             entityManager.persist(member);
             Task removedTeamTask = createTeamTask("First team", owner, member);

@@ -54,7 +54,7 @@ class JwtSecretConfigurationTest {
             assertThat(context).hasSingleBean(JwtService.class);
             JwtService jwtService = context.getBean(JwtService.class);
             UUID userId = UUID.randomUUID();
-            assertThat(jwtService.extractUserId(jwtService.generateAccessToken(userId))).isEqualTo(userId);
+            assertThat(jwtService.extractSession(jwtService.generateAccessToken(userId, 1)).userId()).isEqualTo(userId);
         });
     }
 

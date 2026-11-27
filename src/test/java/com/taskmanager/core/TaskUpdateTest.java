@@ -48,7 +48,8 @@ import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppC
         "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect",
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.flyway.enabled=false",
-        "jwt.secret=local-h2-test-only-signing-key-123456789012"
+        "jwt.secret=local-h2-test-only-signing-key-123456789012",
+        "app.security.revocation-pub-sub=false"
 })
 class TaskUpdateTest {
 
@@ -74,7 +75,7 @@ class TaskUpdateTest {
     void consecutiveEditsReturnAndBroadcastTheirSavedVersions() throws Exception {
         Task task = createTask(null);
         UUID taskId = task.getId();
-        String token = jwtService.generateAccessToken(task.getCreator().getId());
+        String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
         MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
 
         long firstVersion = editTitle(mvc, token, taskId, "First edit", task.getVersion());
@@ -100,7 +101,7 @@ class TaskUpdateTest {
         Task task = createTask("DAILY");
         UUID taskId = task.getId();
         UUID groupId = task.getRecurrenceGroupId();
-        String token = jwtService.generateAccessToken(task.getCreator().getId());
+        String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
         MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
 
         completeTask(mvc, token, taskId);
@@ -144,6 +145,7 @@ class TaskUpdateTest {
     private Task createTask(String recurrenceRule) {
         return new TransactionTemplate(transactionManager).execute(transaction -> {
             User owner = new User("Task Owner", "task-owner-" + UUID.randomUUID() + "@example.com", "unused-password-hash");
+            owner.setEmailVerified(true);
             entityManager.persist(owner);
             Team team = new Team("Task Team", owner);
             entityManager.persist(team);

@@ -10,6 +10,7 @@ import com.taskmanager.core.entity.SignupAttempt;
 import com.taskmanager.core.entity.User;
 import com.taskmanager.core.entity.VerificationCode;
 import com.taskmanager.core.enums.VerificationCodeType;
+import com.taskmanager.core.event.AccessSessionsRevoked;
 import com.taskmanager.core.event.SendEmailEvent;
 import com.taskmanager.core.exception.InvalidCodeException;
 import com.taskmanager.core.exception.UnauthorizedAccessException;
@@ -180,7 +181,7 @@ public class AuthServiceImpl implements AuthService {
         if (name.length() > 100) name = name.substring(0, 100);
         final String displayName = name;
 
-        User user = userRepository.findByEmail(email).orElseGet(() -> {
+        User user = userRepository.findByEmailForUpdate(email).orElseGet(() -> {
             log.info("Creating new user via Google: {}", email);
             User newUser = new User(displayName, email, passwordEncoder.encode(UUID.randomUUID().toString()));
             newUser.setEmailVerified(true);
@@ -194,7 +195,7 @@ public class AuthServiceImpl implements AuthService {
             user.setEmailVerified(true);
             user.setPasswordHash(passwordEncoder.encode(UUID.randomUUID().toString()));
             userRepository.save(user);
-            refreshTokenRepository.revokeAllByUserId(user.getId());
+            revokeAllSessions(user);
         }
 
         log.info("User {} logged in via Google", user.getId());
@@ -219,7 +220,7 @@ public class AuthServiceImpl implements AuthService {
         if (token.isRevoked()) {
             if (token.getRotatedAt() != null && !token.getRotatedAt().isAfter(now.minusSeconds(30))
                     && refreshTokenRepository.isSessionActive(user.getId(), token.getSessionId(), now)) {
-                refreshTokenRepository.revokeAllByUserId(user.getId());
+                revokeAllSessions(user);
                 throw new UnauthorizedAccessException(
                         "Security alert: this token was already used. All sessions have been ended. Please log in again.");
             }
@@ -238,8 +239,10 @@ public class AuthServiceImpl implements AuthService {
         if (refreshToken == null || refreshToken.isBlank()) return;
         String tokenHash = hashToken(refreshToken);
         lockRefreshOwner(tokenHash).ifPresent(user ->
-                refreshTokenRepository.findByToken(tokenHash).ifPresent(token ->
-                        refreshTokenRepository.revokeSession(user.getId(), token.getSessionId())));
+                refreshTokenRepository.findByToken(tokenHash)
+                        .filter(token -> refreshTokenRepository.isSessionActive(
+                                user.getId(), token.getSessionId(), Instant.now()))
+                        .ifPresent(token -> revokeAllSessions(user)));
     }
 
     // Read only the owner ID before locking it. The token must be loaded after the lock,
@@ -249,6 +252,12 @@ public class AuthServiceImpl implements AuthService {
                 .flatMap(userRepository::findByIdForUpdate);
     }
 
+
+    private void revokeAllSessions(User user) {
+        user.advanceAccessTokenVersion();
+        refreshTokenRepository.revokeAllByUserId(user.getId());
+        eventPublisher.publishEvent(new AccessSessionsRevoked(user.getId(), user.getAccessTokenVersion()));
+    }
 
     // ── Email verification ─────────────────────────────────────────────────
 
@@ -277,7 +286,7 @@ public class AuthServiceImpl implements AuthService {
             user.setDisplayName(attempt.getDisplayName());
             user.setPasswordHash(attempt.getPasswordHash());
             user.setEmailVerified(true);
-            refreshTokenRepository.revokeAllByUserId(user.getId());
+            revokeAllSessions(user);
             verificationCodeRepository.invalidateAllForUser(user.getId(), VerificationCodeType.PASSWORD_RESET);
         }
 
@@ -371,7 +380,7 @@ public class AuthServiceImpl implements AuthService {
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         userRepository.save(user);
 
-        refreshTokenRepository.revokeAllByUserId(user.getId());
+        revokeAllSessions(user);
 
         log.info("Password reset completed for user {}", user.getId());
     }
@@ -383,7 +392,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     private AuthResponse issueTokenPair(User user, UUID sessionId, String deviceInfo) {
-        String accessToken = jwtService.generateAccessToken(user.getId());
+        String accessToken = jwtService.generateAccessToken(user.getId(), user.getAccessTokenVersion());
 
         String rawRefreshToken = UUID.randomUUID().toString();
         String tokenHash       = hashToken(rawRefreshToken);

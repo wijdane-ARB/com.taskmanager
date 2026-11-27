@@ -29,13 +29,6 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
 
     @Modifying
     @Query("""
-            UPDATE RefreshToken rt SET rt.revoked = true
-            WHERE rt.user.id = :userId AND rt.sessionId = :sessionId AND rt.revoked = false
-            """)
-    void revokeSession(@Param("userId") UUID userId, @Param("sessionId") UUID sessionId);
-
-    @Modifying
-    @Query("""
             UPDATE RefreshToken rt
             SET rt.revoked = true, rt.rotatedAt = :now, rt.updatedAt = :now
             WHERE rt.id = :id AND rt.revoked = false AND rt.expiresAt > :now

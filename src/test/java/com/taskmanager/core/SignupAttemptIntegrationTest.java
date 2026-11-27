@@ -198,7 +198,7 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
         UUID attempt = register(email, "Rollback Signup", PASSWORD);
         var request = new VerifyEmailRequest(email, attempt, mail.code(email));
         doThrow(new IllegalStateException("Test token issuance failure")).doCallRealMethod()
-                .when(jwtService).generateAccessToken(any(UUID.class));
+                .when(jwtService).generateAccessToken(any(UUID.class), org.mockito.ArgumentMatchers.anyLong());
 
         assertThatThrownBy(() -> authService.verifyEmail(request, "test")).isInstanceOf(IllegalStateException.class);
         assertThat(users.findByEmail(email)).isEmpty();
@@ -243,7 +243,7 @@ class SignupAttemptIntegrationTest extends DisposableInfrastructure {
         AuthResponse original = authService.login(new LoginRequest(email, PASSWORD), "test");
         var request = new RefreshRequest(original.refreshToken());
         doThrow(new IllegalStateException("Test token issuance failure")).doCallRealMethod()
-                .when(jwtService).generateAccessToken(any(UUID.class));
+                .when(jwtService).generateAccessToken(any(UUID.class), org.mockito.ArgumentMatchers.anyLong());
 
         assertThatThrownBy(() -> authService.refresh(request, "test")).isInstanceOf(IllegalStateException.class);
         assertThat(sessionCount(userId)).isEqualTo(1);

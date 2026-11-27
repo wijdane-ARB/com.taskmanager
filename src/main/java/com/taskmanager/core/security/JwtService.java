@@ -1,7 +1,6 @@
 package com.taskmanager.core.security;
 
 import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,6 +18,7 @@ import java.util.UUID;
  *
  * The access token payload (claims):
  *   sub  → user UUID (used by @AuthenticationPrincipal in all controllers)
+ *   ver  → the user's current access token version
  *   iat  → issued-at timestamp
  *   exp  → expiry timestamp (15 minutes for mobile; adjust via config)
  *
@@ -49,6 +49,9 @@ public class JwtService {
 
         // Keys.hmacShaKeyFor requires at least 32 bytes for HS256
         this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        if (accessTokenExpirySeconds <= 0) {
+            throw new IllegalStateException("JWT access token lifetime must be positive.");
+        }
         this.accessTokenExpirySeconds = accessTokenExpirySeconds;
     }
 
@@ -57,45 +60,34 @@ public class JwtService {
      * The subject is the user's UUID string — extracted by the JWT filter
      * and injected as @AuthenticationPrincipal UUID in all controllers.
      */
-    public String generateAccessToken(UUID userId) {
+    public String generateAccessToken(UUID userId, long version) {
         Instant now    = Instant.now();
         Instant expiry = now.plusSeconds(accessTokenExpirySeconds);
 
         return Jwts.builder()
                 .subject(userId.toString())
+                .claim("ver", version)
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(expiry))
                 .signWith(signingKey)
                 .compact();
     }
 
-    /**
-     * Validates the token signature and expiry, then returns the subject (user UUID).
-     * Throws JwtException (a RuntimeException) if the token is invalid or expired —
-     * caught by the JWT filter which returns 401.
-     */
-    public UUID extractUserId(String token) {
+    public AccessSession extractSession(String token) {
         Claims claims = Jwts.parser()
                 .verifyWith(signingKey)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
 
-        return UUID.fromString(claims.getSubject());
+        Long version = claims.get("ver", Long.class);
+        if (version == null || version < 0 || claims.getSubject() == null || claims.getExpiration() == null) {
+            throw new IllegalArgumentException("Access token is missing session identity.");
+        }
+        return new AccessSession(UUID.fromString(claims.getSubject()), version, claims.getExpiration().toInstant());
     }
 
-    /**
-     * Returns true only if the token is structurally valid AND not expired.
-     * Used by the JWT filter — false means the request continues unauthenticated.
-     */
-    public boolean isTokenValid(String token) {
-        try {
-            extractUserId(token); // throws on invalid or expired
-            return true;
-        } catch (JwtException | IllegalArgumentException e) {
-            return false;
-        }
-    }
+    public record AccessSession(UUID userId, long version, Instant expiresAt) {}
 
     public long getAccessTokenExpirySeconds() {
         return accessTokenExpirySeconds;

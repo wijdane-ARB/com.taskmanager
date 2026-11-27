@@ -74,6 +74,9 @@ public class User {
     @Column(name = "is_pro_subscriber", nullable = false)
     private boolean isProSubscriber = false;
 
+    @Column(name = "access_token_version", nullable = false)
+    private long accessTokenVersion;
+
     // Gates login. Set true by AuthServiceImpl.verifyEmail() once the
     // registration code is confirmed.
     @Column(name = "email_verified", nullable = false)
@@ -118,6 +121,9 @@ public class User {
 
     public boolean isEmailVerified() { return emailVerified; }
     public void setEmailVerified(boolean emailVerified) { this.emailVerified = emailVerified; }
+
+    public long getAccessTokenVersion() { return accessTokenVersion; }
+    public void advanceAccessTokenVersion() { accessTokenVersion++; }
 
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
