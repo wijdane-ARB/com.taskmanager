@@ -25,7 +25,10 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
-import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -107,23 +110,41 @@ public class AttachmentController {
                     .build();
 
         } else if (fileUrl.startsWith("local:")) {
-            File file = new File(fileUrl.substring(6));
-            if (!file.exists()) {
-                throw new ResourceNotFoundException("File not found on disk.");
-            }
-            Resource resource = new FileSystemResource(file);
+            Resource resource = new FileSystemResource(resolveLocalFile(Path.of("uploads"), taskId, fileUrl));
             String disposition = ContentDisposition.attachment()
                     .filename(sanitizeFilename(attachment.getFileName()), StandardCharsets.UTF_8)
                     .build()
                     .toString();
             return ResponseEntity.ok()
                     .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                    .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                     .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_OCTET_STREAM_VALUE)
                     .header("X-Content-Type-Options", "nosniff")
                     .body(resource);
         }
 
         throw new IllegalStateException("Unsupported storage backend or missing S3 presigner.");
+    }
+
+    // The database reference is not trusted as an arbitrary filesystem path.
+    static Path resolveLocalFile(Path uploads, UUID taskId, String reference) {
+        try {
+            if (reference == null || !reference.startsWith("local:")) {
+                throw new ResourceNotFoundException("Attachment not found");
+            }
+            Path root = uploads.toRealPath();
+            Path taskRoot = root.resolve(taskId.toString());
+            if (!taskRoot.equals(taskRoot.toRealPath())) {
+                throw new ResourceNotFoundException("Attachment not found");
+            }
+            Path file = Path.of(reference.substring(6)).toRealPath();
+            if (!file.startsWith(taskRoot) || !Files.isRegularFile(file)) {
+                throw new ResourceNotFoundException("Attachment not found");
+            }
+            return file;
+        } catch (IOException | InvalidPathException | SecurityException ex) {
+            throw new ResourceNotFoundException("Attachment not found");
+        }
     }
 
     private static String sanitizeFilename(String name) {

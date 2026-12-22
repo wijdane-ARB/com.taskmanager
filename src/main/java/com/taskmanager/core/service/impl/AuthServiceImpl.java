@@ -128,8 +128,11 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse login(LoginRequest request, String deviceInfo) {
+        if (request.password() == null || request.password().getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new UnauthorizedAccessException("Invalid email or password.");
+        }
         String normalizedEmail = normalizeEmail(request.email());
-        log.debug("Login attempt for email: {}", normalizedEmail);
+        log.debug("Login attempt");
 
         Optional<User> userOpt = userRepository.findByEmailForUpdate(normalizedEmail);
 
