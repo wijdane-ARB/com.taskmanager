@@ -120,6 +120,15 @@ public interface TaskRepository extends JpaRepository<Task, UUID>,
 
     long countByProjectIdAndStatusNotIn(UUID projectId, List<TaskStatus> excludedStatuses);
 
+    @Query("SELECT COUNT(t) FROM Task t WHERE t.project.team.id = :teamId AND t.status IN :statuses")
+    long countWorkspaceStatus(@Param("teamId") UUID teamId, @Param("statuses") List<TaskStatus> statuses);
+
+    @Query("SELECT COUNT(t) FROM Task t WHERE t.project.team.id = :teamId AND t.status IN :statuses AND t.dueDate < :now")
+    long countWorkspaceOverdue(@Param("teamId") UUID teamId, @Param("statuses") List<TaskStatus> statuses, @Param("now") Instant now);
+
+    @Query("SELECT COUNT(t) FROM Task t WHERE t.project.team.id = :teamId AND t.status = com.taskmanager.core.enums.TaskStatus.COMPLETED AND t.dueDate IS NOT NULL AND t.completedAt <= t.dueDate")
+    long countWorkspaceCompletedOnTime(@Param("teamId") UUID teamId);
+
     @org.springframework.data.jpa.repository.Modifying
     @Query("DELETE FROM Task t WHERE t.project.id = :projectId")
     void deleteByProjectId(@Param("projectId") UUID projectId);

@@ -95,6 +95,7 @@ public class TeamServiceImpl implements TeamService {
         User owner = findUserOrThrow(ownerId);
 
         Team team = new Team(request.name(), owner);
+        if (request.edition() != null) team.setEdition(request.edition());
         Team saved = teamRepository.saveAndFlush(team);
 
         // Owner is also a TeamMember row — single source of truth for
@@ -136,6 +137,23 @@ public class TeamServiceImpl implements TeamService {
         Team team = findTeamWithAccessOrThrow(teamId, userId);
         long memberCount = teamMemberRepository.findByTeamIdOrderByJoinedAtAsc(teamId).size();
         return TeamResponse.from(team, memberCount);
+    }
+
+    @Override
+    public Map<String, Long> getEnterpriseOverview(UUID userId, UUID teamId) {
+        Team team = findTeamWithAccessOrThrow(teamId, userId);
+        if (team.getEdition() != com.taskmanager.core.enums.WorkspaceEdition.ENTERPRISE ||
+                !team.getOwner().getId().equals(userId)) {
+            throw new ForbiddenException("Enterprise owner access required.");
+        }
+        var active = List.of(com.taskmanager.core.enums.TaskStatus.PENDING,
+                com.taskmanager.core.enums.TaskStatus.IN_PROGRESS,
+                com.taskmanager.core.enums.TaskStatus.REOPENED);
+        var done = List.of(com.taskmanager.core.enums.TaskStatus.COMPLETED);
+        return Map.of("active", taskRepository.countWorkspaceStatus(teamId, active),
+                "completed", taskRepository.countWorkspaceStatus(teamId, done),
+                "overdue", taskRepository.countWorkspaceOverdue(teamId, active, Instant.now()),
+                "completedOnTime", taskRepository.countWorkspaceCompletedOnTime(teamId));
     }
 
     @Override
