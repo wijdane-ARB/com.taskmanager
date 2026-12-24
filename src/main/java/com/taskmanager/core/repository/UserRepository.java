@@ -36,7 +36,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     @Query(value = """
             INSERT INTO users (id, email, display_name, password_hash, email_verified, created_at, updated_at)
             VALUES (:id, :email, :displayName, :passwordHash, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            ON CONFLICT (email) DO NOTHING
+            ON CONFLICT DO NOTHING
             """, nativeQuery = true)
     int insertVerifiedUser(@Param("id") UUID id, @Param("email") String email,
                            @Param("displayName") String displayName, @Param("passwordHash") String passwordHash);

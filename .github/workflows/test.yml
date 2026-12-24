@@ -46,6 +46,8 @@ jobs:
             "-DdataDirectory=$HOME/.cache/owasp-dependency-check")
           if [[ -n "${NVD_API_KEY:-}" ]]; then
             args+=("-DnvdApiKeyEnvironmentVariable=NVD_API_KEY")
+          else
+            unset NVD_API_KEY
           fi
           mvn "${args[@]}"
       - name: Upload vulnerability report
