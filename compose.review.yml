@@ -1,5 +1,5 @@
 # Standalone local-only review stack; never points to the original database.
-name: taskmanager-review
+name: pebble-obsidian-review
 services:
   postgres:
     image: postgres:15-alpine
@@ -22,6 +22,8 @@ services:
       timeout: 3s
       retries: 20
   mailpit:
+    # Publish the inbox on loopback via the edge network; SMTP stays on the private network.
+    networks: [default, edge]
     image: axllent/mailpit:v1.27.8
     ports:
       - "127.0.0.1:18025:8025"
@@ -50,6 +52,8 @@ services:
     volumes:
       - review_uploads:/app/uploads
   web:
+    # Docker Desktop cannot publish host ports from an internal-only network.
+    networks: [default, edge]
     build: ./frontend
     depends_on:
       app:
@@ -62,3 +66,5 @@ volumes:
 networks:
   default:
     internal: true
+  edge:
+    driver: bridge

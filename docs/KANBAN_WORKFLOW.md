@@ -27,7 +27,7 @@ V34 adds a check constraint to the existing VARCHAR(20) status field. It accepts
 
 ## Frontend integration
 
-The existing React source is preserved without redesign; the approved Obsidian handoff is a separate artifact. Wire its four columns to the API above before running the new workflow in the UI. The current three-column preview does not display `IN_REVIEW` and is not the new four-column client. `Preview-UI.py` remains a fictional local-only preview, never a deployment service.
+The Obsidian client now connects all four columns to this API, including authoritative status/version responses and conflict refresh. Dark/light preferences do not affect authorization. See [Obsidian integration](OBSIDIAN_INTEGRATION.md) for current verification and launch instructions. The preview helper uses fictional task data only and is never a deployment service.
 
 ## Verification
 

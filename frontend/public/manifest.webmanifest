@@ -1,1 +1,1 @@
-{"name":"Task Manager","short_name":"Task Manager","start_url":"/","display":"standalone","background_color":"#f4f5ef","theme_color":"#172b26","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
+{"name":"Pebble","short_name":"Pebble","start_url":"/","display":"standalone","background_color":"#151719","theme_color":"#151719","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
