@@ -186,6 +186,13 @@ public class Task {
         this.status = TaskStatus.IN_PROGRESS;
     }
 
+    public void markAsInReview() {
+        if (this.actualStartTime == null) {
+            this.actualStartTime = Instant.now();
+        }
+        this.status = TaskStatus.IN_REVIEW;
+    }
+
     public void markAsCompleted() {
         if (this.status != TaskStatus.COMPLETED) {
             this.completedAt = Instant.now();

@@ -36,6 +36,8 @@ class WorkspaceEditionTest {
   @MockitoBean LettuceBasedProxyManager<byte[]> proxyManager;
   @MockitoBean EmailService mail;
   @MockitoBean StorageService storage;
+  // Native chat-read table is Flyway-managed and absent in this H2 fixture.
+  @MockitoBean com.taskmanager.core.repository.ChatReadPositions chatReadPositions;
   @MockitoBean(name="brokerMessagingTemplate") SimpMessagingTemplate messagingTemplate;
   private User user(){
     User u = new User("Fixture collaborator",UUID.randomUUID()+"@example.test","unused-hash");
@@ -67,8 +69,13 @@ class WorkspaceEditionTest {
     teams.acceptInvite(employee.getId(),teams.inviteMember(owner.getId(),org.id(),new TeamInviteRequest(employee.getEmail())).id());
     var project=projects.createProject(owner.getId(),new CreateProjectRequest(org.id(),"Delivery",null,null));
     var task=tasks.createTask(owner.getId(),new CreateTaskRequest("Due",null,project.id(),employee.getId(),Instant.now().plusSeconds(3600),null,PriorityLevel.NORMAL,null,false,null,null));
+    var review = tasks.updateTask(employee.getId(), task.id(), new UpdateTaskRequest(null,null,null,null,null,null,null,TaskStatus.IN_REVIEW,null,null,null,null,task.version()));
+    assertThat(review.status()).isEqualTo(TaskStatus.IN_REVIEW);
+    assertThat(teams.getEnterpriseOverview(owner.getId(),org.id())).containsEntry("active",1L).containsEntry("inReview",1L).containsEntry("completed",0L);
+    assertThat(teams.getTeamSummary(employee.getId())).containsEntry("activeTasks",1L).containsEntry("inReviewTasks",1L);
+    assertThatThrownBy(() -> tasks.updateTask(outsider.getId(),task.id(), new UpdateTaskRequest(null,null,null,null,null,null,null,TaskStatus.COMPLETED,null,null,null,null,review.version()))).isInstanceOf(ResourceNotFoundException.class);
     tasks.completeTask(employee.getId(),task.id());
-    assertThat(teams.getEnterpriseOverview(owner.getId(),org.id())).containsEntry("completed",1L).containsEntry("completedOnTime",1L).containsEntry("active",0L);
+    assertThat(teams.getEnterpriseOverview(owner.getId(),org.id())).containsEntry("completed",1L).containsEntry("completedOnTime",1L).containsEntry("active",0L).containsEntry("inReview",0L);
     assertThatThrownBy(()->teams.getEnterpriseOverview(employee.getId(),org.id())).isInstanceOf(ForbiddenException.class);
     assertThatThrownBy(()->teams.getEnterpriseOverview(owner.getId(),small.id())).isInstanceOf(ForbiddenException.class);
     assertThatThrownBy(()->teams.getEnterpriseOverview(outsider.getId(),org.id())).isInstanceOf(ResourceNotFoundException.class);

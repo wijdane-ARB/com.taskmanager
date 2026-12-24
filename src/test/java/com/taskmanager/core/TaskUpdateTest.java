@@ -149,6 +149,97 @@ class TaskUpdateTest {
     }
 
     @Test
+    void fourColumnMovesPersistAndEmitVersionedWorkspaceEvents() throws Exception {
+        Task original = createTask(null);
+        UUID id = original.getId();
+        String token = jwtService.generateAccessToken(original.getCreator().getId(), 0);
+        MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
+        long v = original.getVersion();
+        v = move(mvc, token, id, "IN_PROGRESS", v);
+        Instant started = entityManager.find(Task.class, id).getActualStartTime();
+        assertThat(started).isNotNull();
+        long progressVersion = v;
+        v = move(mvc, token, id, "IN_REVIEW", v);
+        Task reviewed = entityManager.find(Task.class, id);
+        assertThat(reviewed.getActualStartTime()).isEqualTo(started);
+        assertThat(reviewed.getCompletedAt()).isNull();
+        assertThat(reviewed.getVersion()).isEqualTo(v);
+        assertThat(reviewed.getStatus()).isEqualTo(TaskStatus.IN_REVIEW);
+        mvc.perform(get("/api/v1/tasks?status=IN_REVIEW&projectId=" + original.getProject().getId())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[0].status").value("IN_REVIEW"));
+        mvc.perform(boardPatch(id, "COMPLETED", progressVersion).header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict());
+        assertThat(entityManager.find(Task.class, id).getStatus()).isEqualTo(TaskStatus.IN_REVIEW);
+        v = move(mvc, token, id, "COMPLETED", v);
+        assertThat(entityManager.find(Task.class, id).getCompletedAt()).isNotNull();
+        for (String target : List.of("IN_REVIEW", "IN_PROGRESS", "PENDING")) {
+            v = move(mvc, token, id, target, v);
+            Task reopened = entityManager.find(Task.class, id);
+            assertThat(reopened.getCompletedAt()).isNull();
+            assertThat(reopened.getActualStartTime()).isEqualTo(started);
+            v = move(mvc, token, id, "COMPLETED", v);
+        }
+        assertThat(entityManager.find(Task.class, id).getReopenedCount()).isEqualTo(3);
+        String destination = "/topic/teams/" + original.getProject().getTeam().getId() + "/tasks";
+        ArgumentCaptor<Object> messages = ArgumentCaptor.forClass(Object.class);
+        verify(messagingTemplate, times(9)).convertAndSend(eq(destination), messages.capture(),
+                ArgumentMatchers.<Map<String, Object>>isNull());
+        assertThat(messages.getAllValues().stream().map(message -> (TaskResponse) ((Map<?, ?>) message).get("task"))
+                .map(TaskResponse::status).toList()).containsExactly(TaskStatus.IN_PROGRESS, TaskStatus.IN_REVIEW,
+                TaskStatus.COMPLETED, TaskStatus.IN_REVIEW, TaskStatus.COMPLETED, TaskStatus.IN_PROGRESS,
+                TaskStatus.COMPLETED, TaskStatus.PENDING, TaskStatus.COMPLETED);
+    }
+
+    @Test
+    void reviewMoveRejectsUnauthorizedStaleAndMalformedPatches() throws Exception {
+        Task task = createTask(null);
+        Task foreign = createTask(null);
+        UUID id = task.getId();
+        String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
+        String outsider = jwtService.generateAccessToken(foreign.getCreator().getId(), 0);
+        MockMvc mvc = webAppContextSetup(webContext).apply(springSecurity()).build();
+        mvc.perform(boardPatch(id, "IN_REVIEW", task.getVersion()))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(boardPatch(id, "IN_REVIEW", task.getVersion()).header("Authorization", "Bearer " + outsider))
+                .andExpect(status().isNotFound());
+        for (String body : List.of("{\"status\":\"IN_REVIEW\"}", "{\"status\":\"IN_REVIEW\",\"version\":-1}",
+                "{\"status\":\"UNKNOWN\",\"version\":0}", "{\"status\":2,\"version\":0}")) {
+            mvc.perform(patch("/api/v1/tasks/{id}", id).contentType(MediaType.APPLICATION_JSON).content(body)
+                            .header("Authorization", "Bearer " + token)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(boardPatch(id, "REOPENED", task.getVersion()).header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict());
+        Task unchanged = entityManager.find(Task.class, id);
+        assertThat(unchanged.getVersion()).isEqualTo(task.getVersion());
+        assertThat(unchanged.getStatus()).isEqualTo(TaskStatus.PENDING);
+        long review = move(mvc, token, id, "IN_REVIEW", task.getVersion());
+        assertThat(entityManager.find(Task.class, id).getActualStartTime()).isNotNull();
+        mvc.perform(boardPatch(id, "COMPLETED", task.getVersion()).header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict());
+        move(mvc, token, id, "CANCELLED", review);
+        mvc.perform(boardPatch(id, "IN_REVIEW", review + 1).header("Authorization", "Bearer " + token))
+                .andExpect(status().isNotFound());
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder boardPatch(UUID id, String target, long version) {
+        return patch("/api/v1/tasks/{id}", id).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"status":"%s","version":%d}
+                        """.formatted(target, version));
+    }
+
+    private long move(MockMvc mvc, String token, UUID id, String target, long version) throws Exception {
+        String response = mvc.perform(boardPatch(id, target, version).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value(target))
+                .andReturn().getResponse().getContentAsString();
+        long saved = JsonPath.from(response).getLong("data.version");
+        assertThat(saved).isGreaterThan(version);
+        assertThat(entityManager.find(Task.class, id).getVersion()).isEqualTo(saved);
+        return saved;
+    }
+
+    @Test
     void patchReopenCancelsOldOccurrenceBeforeCompletingAgain() throws Exception {
         Task task = createTask("DAILY");
         UUID taskId = task.getId();
@@ -204,6 +295,7 @@ class TaskUpdateTest {
             Task task = createTask("DAILY");
             UUID pending = createSibling(task, TaskStatus.PENDING);
             UUID started = createSibling(task, TaskStatus.IN_PROGRESS);
+            UUID review = createSibling(task, TaskStatus.IN_REVIEW);
             UUID reopened = createSibling(task, TaskStatus.REOPENED);
             UUID completed = createSibling(task, TaskStatus.COMPLETED);
             String token = jwtService.generateAccessToken(task.getCreator().getId(), 0);
@@ -214,7 +306,7 @@ class TaskUpdateTest {
                     : delete("/api/v1/tasks/{taskId}", task.getId());
             mvc.perform(request.header("Authorization", "Bearer " + token)).andExpect(status().isOk());
 
-            for (UUID id : List.of(task.getId(), pending, started, reopened)) {
+            for (UUID id : List.of(task.getId(), pending, started, review, reopened)) {
                 assertThat(entityManager.find(Task.class, id).getStatus()).isEqualTo(TaskStatus.CANCELLED);
             }
             assertThat(entityManager.find(Task.class, completed).getStatus()).isEqualTo(TaskStatus.COMPLETED);

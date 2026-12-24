@@ -307,6 +307,9 @@ public class TaskServiceImpl implements TaskService {
 
         Task task = findTaskForWriteOrThrow(callerId, taskId);
 
+        if (request.version() == null || request.version() < 0) {
+            throw new IllegalArgumentException("A non-negative task version is required.");
+        }
         if (!request.version().equals(task.getVersion())) {
             throw new org.springframework.orm.ObjectOptimisticLockingFailureException(Task.class, taskId);
         }
@@ -506,7 +509,7 @@ public class TaskServiceImpl implements TaskService {
     private void cancelRecurrenceSiblings(Task task, boolean pendingOnly) {
         if (task.getRecurrenceGroupId() != null) {
             List<TaskStatus> statuses = pendingOnly ? List.of(TaskStatus.PENDING)
-                    : List.of(TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.REOPENED);
+                    : TaskStatus.ACTIVE;
             taskRepository.cancelOccurrences(task.getRecurrenceGroupId(), task.getId(), statuses);
         }
     }
@@ -773,13 +776,11 @@ public class TaskServiceImpl implements TaskService {
      * Legal transitions (FIX — the old version accepted anything):
      *   same status            -> no-op
      *   CANCELLED  -> anything -> rejected (cancelled tasks are soft-deleted)
-     *   COMPLETED  -> REOPENED   (counts a reopen, clears completedAt)
+     *   COMPLETED  -> any active board status: reopen atomically, then move.
+     *                 This preserves reopen count, completedAt and recurring-task rules.
      *   COMPLETED  -> CANCELLED
-     *   COMPLETED  -> PENDING / IN_PROGRESS -> rejected, because it would leave
-     *                 completedAt set and skip the reopen counter that the
-     *                 RL data depends on. Use REOPENED instead.
-     *   anything else -> PENDING / IN_PROGRESS / COMPLETED / CANCELLED as requested
-     *   REOPENED   only from COMPLETED
+     *   active     -> PENDING / IN_PROGRESS / IN_REVIEW / COMPLETED / CANCELLED
+     *   REOPENED   only from COMPLETED (legacy API remains supported).
      */
     private void applyStatusTransition(Task task, TaskStatus target, UUID callerId) {
         TaskStatus current = task.getStatus();
@@ -791,15 +792,17 @@ public class TaskServiceImpl implements TaskService {
         if (current == TaskStatus.CANCELLED) {
             throw new IllegalStateException("Cancelled tasks cannot be modified.");
         }
-        if (current == TaskStatus.COMPLETED
-                && target != TaskStatus.REOPENED
-                && target != TaskStatus.CANCELLED) {
-            throw new IllegalStateException(
-                    "A completed task can only be reopened (status REOPENED) or cancelled.");
+        if (current == TaskStatus.COMPLETED && target != TaskStatus.CANCELLED
+                && target != TaskStatus.REOPENED) {
+            // A board move out of Done is a reopen, including moves straight to review.
+            // Do not expose a stale completion timestamp or bypass recurrence cleanup.
+            reopenCompletedTask(task);
+            logActivity(task, callerId, "REOPENED", "Task reopened by board move");
         }
 
         switch (target) {
             case IN_PROGRESS -> task.markAsStarted();
+            case IN_REVIEW   -> task.markAsInReview();
             case COMPLETED   -> task.markAsCompleted();
             case REOPENED    -> {
                 if (current != TaskStatus.COMPLETED) {

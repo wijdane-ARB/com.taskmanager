@@ -146,11 +146,10 @@ public class TeamServiceImpl implements TeamService {
                 !team.getOwner().getId().equals(userId)) {
             throw new ForbiddenException("Enterprise owner access required.");
         }
-        var active = List.of(com.taskmanager.core.enums.TaskStatus.PENDING,
-                com.taskmanager.core.enums.TaskStatus.IN_PROGRESS,
-                com.taskmanager.core.enums.TaskStatus.REOPENED);
+        var active = com.taskmanager.core.enums.TaskStatus.ACTIVE;
         var done = List.of(com.taskmanager.core.enums.TaskStatus.COMPLETED);
         return Map.of("active", taskRepository.countWorkspaceStatus(teamId, active),
+                "inReview", taskRepository.countWorkspaceStatus(teamId, List.of(com.taskmanager.core.enums.TaskStatus.IN_REVIEW)),
                 "completed", taskRepository.countWorkspaceStatus(teamId, done),
                 "overdue", taskRepository.countWorkspaceOverdue(teamId, active, Instant.now()),
                 "completedOnTime", taskRepository.countWorkspaceCompletedOnTime(teamId));
@@ -176,14 +175,13 @@ public class TeamServiceImpl implements TeamService {
         List<UUID> teamIds = teamMemberRepository.findTeamIdsForUser(userId);
                 
         if (teamIds.isEmpty()) {
-            return Map.of("activeTasks", 0, "completedTasks", 0, "overdueTasks", 0, "completionRate", 0, "unreadCounts", Map.of());
+            return Map.of("activeTasks", 0, "inReviewTasks", 0, "completedTasks", 0, "overdueTasks", 0, "completionRate", 0, "unreadCounts", Map.of());
         }
         
-        long activeTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds, List.of(
-                com.taskmanager.core.enums.TaskStatus.PENDING,
-                com.taskmanager.core.enums.TaskStatus.IN_PROGRESS,
-                com.taskmanager.core.enums.TaskStatus.REOPENED
-        ));
+        long activeTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds,
+                com.taskmanager.core.enums.TaskStatus.ACTIVE);
+        long inReviewTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds,
+                List.of(com.taskmanager.core.enums.TaskStatus.IN_REVIEW));
         long completedTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds, List.of(com.taskmanager.core.enums.TaskStatus.COMPLETED));
         long overdueTasks = taskRepository.countOverdueTasksForUserInTeams(userId, teamIds, java.time.Instant.now(), List.of(com.taskmanager.core.enums.TaskStatus.COMPLETED, com.taskmanager.core.enums.TaskStatus.CANCELLED));
         
@@ -193,6 +191,7 @@ public class TeamServiceImpl implements TeamService {
         
         Map<String, Object> summary = new java.util.HashMap<>();
         summary.put("activeTasks", activeTasks);
+        summary.put("inReviewTasks", inReviewTasks);
         summary.put("completedTasks", completedTasks);
         summary.put("overdueTasks", overdueTasks);
         summary.put("completionRate", completionRate);

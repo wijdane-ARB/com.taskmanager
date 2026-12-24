@@ -8,7 +8,17 @@ package com.taskmanager.core.enums;
 public enum TaskStatus {
     PENDING,
     IN_PROGRESS,
+    IN_REVIEW,
     COMPLETED,
     REOPENED,
-    CANCELLED
+    CANCELLED;
+
+    /** Active includes historic REOPENED tasks and review work. */
+    public static final java.util.List<TaskStatus> ACTIVE = java.util.List.of(
+            PENDING, IN_PROGRESS, IN_REVIEW, REOPENED);
+
+    @com.fasterxml.jackson.annotation.JsonCreator
+    public static TaskStatus fromJson(String value) {
+        return TaskStatus.valueOf(value);
+    }
 }

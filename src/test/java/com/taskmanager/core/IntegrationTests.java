@@ -193,14 +193,17 @@ public class IntegrationTests extends DisposableInfrastructure {
         statRes1.then().statusCode(200);
         v = statRes1.jsonPath().getLong("data.version");
 
-        // Invalid: COMPLETED -> PENDING
-        UpdateTaskRequest pendingReq = new UpdateTaskRequest(null, null, null, null, null, null, null, TaskStatus.PENDING, null, null, null, null, v);
+        // A drag from Done to In Review atomically reopens the task.
+        UpdateTaskRequest reviewReq = new UpdateTaskRequest(null, null, null, null, null, null, null, TaskStatus.IN_REVIEW, null, null, null, null, v);
+        Response reviewed = given().header("Authorization", "Bearer " + user1Token)
+                .contentType(ContentType.JSON).body(reviewReq)
+                .when().patch("/api/v1/tasks/" + taskId);
+        reviewed.then().statusCode(200).body("data.status", org.hamcrest.Matchers.equalTo("IN_REVIEW"))
+                .body("data.reopenedCount", org.hamcrest.Matchers.equalTo(1));
         given().header("Authorization", "Bearer " + user1Token)
-                .contentType(ContentType.JSON).body(pendingReq)
-                .when().patch("/api/v1/tasks/" + taskId)
-                .then().statusCode(409); // Conflict (IllegalStateException mapped to 409)
+                .when().post("/api/v1/tasks/" + taskId + "/complete").then().statusCode(200);
 
-        // Valid: COMPLETED -> REOPENED
+        // Legacy COMPLETED -> REOPENED remains valid.
         Response reopenRes = given().header("Authorization", "Bearer " + user1Token)
                 .when().post("/api/v1/tasks/" + taskId + "/reopen");
         reopenRes.then().statusCode(200);
