@@ -41,10 +41,13 @@ jobs:
       - name: Scan Maven dependencies
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: >-
-          mvn -B org.owasp:dependency-check-maven:13.0.0:check
-          -DdataDirectory="$HOME/.cache/owasp-dependency-check"
-          -DnvdApiKeyEnvironmentVariable=NVD_API_KEY
+        run: |
+          args=(-B org.owasp:dependency-check-maven:13.0.0:check
+            "-DdataDirectory=$HOME/.cache/owasp-dependency-check")
+          if [[ -n "${NVD_API_KEY:-}" ]]; then
+            args+=("-DnvdApiKeyEnvironmentVariable=NVD_API_KEY")
+          fi
+          mvn "${args[@]}"
       - name: Upload vulnerability report
         if: always()
         uses: actions/upload-artifact@v4
