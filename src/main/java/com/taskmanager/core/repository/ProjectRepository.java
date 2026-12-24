@@ -27,6 +27,9 @@ public interface ProjectRepository extends JpaRepository<Project, UUID> {
     @EntityGraph(attributePaths = {"createdBy", "team"})
     Optional<Project> findById(@NonNull UUID id);
 
+    @Query("select p.team.id from Project p where p.id = :id")
+    Optional<UUID> findTeamIdByProjectId(@Param("id") UUID id);
+
     long countByTeamIdAndStatus(UUID teamId, ProjectStatus status);
 
     /**

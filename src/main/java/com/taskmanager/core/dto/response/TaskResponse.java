@@ -31,6 +31,7 @@ public record TaskResponse(
         Instant scheduledTime,
         boolean isRecurring,
         String recurrenceRule,
+        String recurrenceTimeZone,
 
         // Status & priority
         TaskStatus status,
@@ -82,6 +83,7 @@ public record TaskResponse(
                 task.getScheduledTime(),
                 task.isRecurring(),
                 task.getRecurrenceRule(),
+                task.getRecurrenceTimeZone(),
                 task.getStatus(),
                 task.getPriorityLevel(),
                 task.getActualStartTime(),

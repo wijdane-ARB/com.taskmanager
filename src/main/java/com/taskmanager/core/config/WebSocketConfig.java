@@ -3,10 +3,8 @@ package com.taskmanager.core.config;
 
 import com.taskmanager.core.security.JwtChannelInterceptor;
 import com.taskmanager.core.security.WebSocketSessionRegistry;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 
-import java.util.List;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.MessageHandler;
@@ -29,23 +27,17 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     private final JwtChannelInterceptor jwtChannelInterceptor;
     private final WebSocketSessionRegistry sessions;
     
-    @Value("${cors.allowed-origins:http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080}")
-    private List<String> allowedOrigins;
+    private final CorsOrigins origins;
 
-    public WebSocketConfig(JwtChannelInterceptor jwtChannelInterceptor, WebSocketSessionRegistry sessions) {
+    public WebSocketConfig(JwtChannelInterceptor jwtChannelInterceptor, WebSocketSessionRegistry sessions, CorsOrigins origins) {
         this.jwtChannelInterceptor = jwtChannelInterceptor;
         this.sessions = sessions;
+        this.origins = origins;
     }
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        // Raw WebSocket endpoint for mobile & web clients
-        String[] origins = allowedOrigins != null && !allowedOrigins.isEmpty()
-                ? allowedOrigins.toArray(new String[0])
-                : new String[]{"http://localhost:*", "http://127.0.0.1:*", "http://10.0.2.2:*"};
-                
-        registry.addEndpoint("/ws")
-                .setAllowedOriginPatterns(origins);
+        registry.addEndpoint("/ws").setAllowedOrigins(origins.allowed().toArray(String[]::new));
     }
 
     @Override

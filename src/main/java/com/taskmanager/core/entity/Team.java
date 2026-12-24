@@ -23,6 +23,13 @@ public class Team {
     @JoinColumn(name = "owner_id", nullable = false)
     private User owner;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "edition", nullable = false, length = 20)
+    private com.taskmanager.core.enums.WorkspaceEdition edition = com.taskmanager.core.enums.WorkspaceEdition.COLLABORATION;
+
+    public com.taskmanager.core.enums.WorkspaceEdition getEdition() { return edition; }
+    public void setEdition(com.taskmanager.core.enums.WorkspaceEdition edition) { this.edition = java.util.Objects.requireNonNull(edition); }
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

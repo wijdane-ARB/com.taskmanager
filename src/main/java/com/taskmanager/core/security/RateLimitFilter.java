@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.MediaType;
 import org.springframework.lang.NonNull;
+import org.springframework.security.web.util.matcher.IpAddressMatcher;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -27,6 +28,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
+import java.util.Set;
+import java.util.Arrays;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 
 /**
  * Changes in this version:
@@ -56,11 +62,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final LettuceBasedProxyManager<byte[]> proxyManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    @Value("${app.trust-proxy-headers:false}")
-    private boolean trustProxyHeaders;
+    private final List<IpAddressMatcher> trustedProxies;
 
-    @Value("${app.trusted-proxy-hops:1}")
-    private int trustedProxyHops;
+    private static final Set<String> SENSITIVE_ROUTES = Set.of(
+            "/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/refresh",
+            "/api/v1/auth/verify-email", "/api/v1/auth/resend-verification",
+            "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password", "/api/v1/auth/google");
 
     private static final Map<String, Integer> IP_LIMITS = Map.ofEntries(
             Map.entry("/api/v1/auth/login",               5),
@@ -97,8 +104,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final Duration IP_WINDOW      = Duration.ofMinutes(1);
     private static final Duration ACCOUNT_WINDOW = Duration.ofMinutes(15);
 
-    public RateLimitFilter(LettuceBasedProxyManager<byte[]> proxyManager) {
+    public RateLimitFilter(LettuceBasedProxyManager<byte[]> proxyManager,
+                           @Value("${app.trusted-proxies:}") String trustedProxies) {
         this.proxyManager = proxyManager;
+        this.trustedProxies = Arrays.stream(trustedProxies.split(","))
+                .map(String::trim).filter(value -> !value.isEmpty())
+                .map(RateLimitFilter::parseProxy).toList();
     }
 
     @Override
@@ -108,7 +119,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
             @NonNull FilterChain chain
     ) throws ServletException, IOException {
 
-        String rawUri = request.getRequestURI();
+        String rawUri = request.getServletPath();
+        if (rawUri.isEmpty()) rawUri = request.getRequestURI().substring(request.getContextPath().length());
         String uri = rawUri.endsWith("/") && rawUri.length() > 1 ? rawUri.substring(0, rawUri.length() - 1) : rawUri;
         Integer ipLimit = IP_LIMITS.get(uri);
 
@@ -117,7 +129,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             ipLimit = 10;
         }
 
-        if (ipLimit == null) {
+        if (ipLimit == null || (!isInvite && !"POST".equals(request.getMethod()))) {
             chain.doFilter(request, response);
             return;
         }
@@ -132,8 +144,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 reject(response);
                 return;
             }
-        } catch (Exception e) {
-            log.error("Redis rate limiter unavailable on IP check — failing open: {}", e.getMessage());
+        } catch (RuntimeException e) {
+            if (handleUnavailable(uri, response)) return;
         }
 
         if (request.getContentLength() > 8192) {
@@ -164,7 +176,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         List<Bucket> consumed = new ArrayList<>();
         String email = extractEmail(wrappedRequest);
         if (email != null) {
-            String normalized = email.trim().toLowerCase();
+            String normalized = email.trim().toLowerCase(Locale.ROOT);
             try {
                 if (accountIpLimit != null) {
                     Bucket b = getBucket("account-ip::" + normalized + "::" + ip + "::" + uri,
@@ -188,8 +200,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
                     }
                     consumed.add(b);
                 }
-            } catch (Exception e) {
-                log.error("Redis rate limiter unavailable on Account check — failing open: {}", e.getMessage());
+            } catch (RuntimeException e) {
+                if (handleUnavailable(uri, response)) return;
             }
         }
 
@@ -248,23 +260,56 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 "data":null,"errors":null,"timestamp":"%s"}""".formatted(Instant.now()));
     }
 
-    /**
-     * Only trusts X-Forwarded-For if app.trust-proxy-headers=true, which should
-     * only be set once the reverse proxy overwrites (not appends to) any
-     * client-supplied value. Otherwise falls back to request.getRemoteAddr().
-     * (application.yml already has the property at app.trust-proxy-headers,
-     * so the old YAML-placement note no longer applies.)
-     */
-    private String extractClientIp(HttpServletRequest request) {
-        if (trustProxyHeaders) {
-            String forwarded = request.getHeader("X-Forwarded-For");
-            if (forwarded != null && !forwarded.isBlank()) {
-                String[] ips = forwarded.split(",");
-                if (ips.length >= trustedProxyHops) {
-                    return ips[ips.length - trustedProxyHops].trim();
-                }
-            }
+    private boolean handleUnavailable(String uri, HttpServletResponse response) throws IOException {
+        if (!SENSITIVE_ROUTES.contains(uri)) {
+            log.warn("Rate limiter unavailable for {}", uri);
+            return false;
         }
-        return request.getRemoteAddr();
+        log.warn("Protected request deferred while the rate limiter is unavailable: {}", uri);
+        response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+        response.setHeader("Retry-After", "5");
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.getWriter().write("""
+                {"success":false,"message":"Service temporarily unavailable. Please try again shortly.",
+                "data":null,"errors":null,"timestamp":"%s"}""".formatted(Instant.now()));
+        return true;
+    }
+
+    String extractClientIp(HttpServletRequest request) {
+        String peer = request.getRemoteAddr();
+        if (!isTrusted(peer)) return peer;
+
+        var headers = java.util.Collections.list(request.getHeaders("X-Forwarded-For"));
+        if (headers.size() != 1 || headers.getFirst().length() > 4096) return peer;
+
+        String[] chain = headers.getFirst().split(",", -1);
+        for (int i = chain.length - 1; i >= 0; i--) {
+            String address = literalAddress(chain[i].trim());
+            if (address == null) return peer;
+            if (!isTrusted(address)) return address;
+        }
+        return peer;
+    }
+
+    private boolean isTrusted(String address) {
+        String literal = literalAddress(address);
+        return literal != null && trustedProxies.stream().anyMatch(proxy -> proxy.matches(literal));
+    }
+
+    private static IpAddressMatcher parseProxy(String configured) {
+        if (literalAddress(configured.split("/", -1)[0]) == null) {
+            throw new IllegalArgumentException("Trusted proxies must use literal IP addresses or CIDR ranges");
+        }
+        return new IpAddressMatcher(configured);
+    }
+
+    private static String literalAddress(String value) {
+        if (value == null || !(value.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")
+                || (value.contains(":") && value.matches("[a-fA-F0-9:.]+")))) return null;
+        try {
+            return InetAddress.getByName(value).getHostAddress();
+        } catch (UnknownHostException e) {
+            return null;
+        }
     }
 }

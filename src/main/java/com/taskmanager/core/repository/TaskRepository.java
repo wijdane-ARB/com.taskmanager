@@ -4,6 +4,7 @@ import com.taskmanager.core.entity.Task;
 import com.taskmanager.core.enums.TaskStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
@@ -119,17 +120,30 @@ public interface TaskRepository extends JpaRepository<Task, UUID>,
 
     long countByProjectIdAndStatusNotIn(UUID projectId, List<TaskStatus> excludedStatuses);
 
+    @Query("SELECT COUNT(t) FROM Task t WHERE t.project.team.id = :teamId AND t.status IN :statuses")
+    long countWorkspaceStatus(@Param("teamId") UUID teamId, @Param("statuses") List<TaskStatus> statuses);
+
+    @Query("SELECT COUNT(t) FROM Task t WHERE t.project.team.id = :teamId AND t.status IN :statuses AND t.dueDate < :now")
+    long countWorkspaceOverdue(@Param("teamId") UUID teamId, @Param("statuses") List<TaskStatus> statuses, @Param("now") Instant now);
+
+    @Query("SELECT COUNT(t) FROM Task t WHERE t.project.team.id = :teamId AND t.status = com.taskmanager.core.enums.TaskStatus.COMPLETED AND t.dueDate IS NOT NULL AND t.completedAt <= t.dueDate")
+    long countWorkspaceCompletedOnTime(@Param("teamId") UUID teamId);
+
     @org.springframework.data.jpa.repository.Modifying
     @Query("DELETE FROM Task t WHERE t.project.id = :projectId")
     void deleteByProjectId(@Param("projectId") UUID projectId);
 
     @org.springframework.data.jpa.repository.Modifying
-    @Query("UPDATE Task t SET t.assignee = null WHERE t.assignee.id = :userId AND t.project.team.id = :teamId")
+    @Query("""
+        UPDATE Task t SET t.assignee = null, t.version = t.version + 1
+        WHERE t.assignee.id = :userId AND t.project.team.id = :teamId
+        """)
     void unassignUserFromTeamTasks(@Param("userId") UUID userId, @Param("teamId") UUID teamId);
 
     @org.springframework.data.jpa.repository.Modifying
-    @Query("UPDATE Task t SET t.status = com.taskmanager.core.enums.TaskStatus.CANCELLED WHERE t.recurrenceGroupId = :groupId AND t.status = com.taskmanager.core.enums.TaskStatus.PENDING AND t.id != :excludeId")
-    void cancelFutureOccurrences(@Param("groupId") UUID groupId, @Param("excludeId") UUID excludeId);
+    @Query("UPDATE Task t SET t.status = com.taskmanager.core.enums.TaskStatus.CANCELLED, t.version = t.version + 1 WHERE t.recurrenceGroupId = :groupId AND t.status IN :statuses AND t.id != :excludeId")
+    void cancelOccurrences(@Param("groupId") UUID groupId, @Param("excludeId") UUID excludeId,
+                           @Param("statuses") List<TaskStatus> statuses);
 
     @Query("""
         SELECT t FROM Task t
@@ -142,9 +156,9 @@ public interface TaskRepository extends JpaRepository<Task, UUID>,
             OR
             (t.scheduledTime IS NULL AND t.dueDate IS NOT NULL AND t.dueDate >= :start AND t.dueDate < :end)
           )
-        ORDER BY t.scheduledTime ASC, t.dueDate ASC
+        ORDER BY t.scheduledTime ASC, t.dueDate ASC, t.id ASC
         """)
-    List<Task> findCalendarTasksForUser(@Param("userId") UUID userId,
+    Slice<Task> findCalendarTasksForUser(@Param("userId") UUID userId,
                                         @Param("teamId") UUID teamId,
                                         @Param("start") Instant start,
                                         @Param("end") Instant end,
@@ -160,9 +174,9 @@ public interface TaskRepository extends JpaRepository<Task, UUID>,
             OR
             (t.scheduledTime IS NULL AND t.dueDate IS NOT NULL AND t.dueDate >= :start AND t.dueDate < :end)
           )
-        ORDER BY t.scheduledTime ASC, t.dueDate ASC
+        ORDER BY t.scheduledTime ASC, t.dueDate ASC, t.id ASC
         """)
-    List<Task> findCalendarTasksForTeam(@Param("teamId") UUID teamId,
+    Slice<Task> findCalendarTasksForTeam(@Param("teamId") UUID teamId,
                                         @Param("start") Instant start,
                                         @Param("end") Instant end,
                                         Pageable pageable);

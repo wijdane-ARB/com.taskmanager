@@ -20,6 +20,21 @@ public interface VerificationCodeRepository extends JpaRepository<VerificationCo
             UUID userId, VerificationCodeType type
     );
 
+    @Modifying
+    @Query("""
+            UPDATE VerificationCode vc SET vc.used = true
+            WHERE vc.id = :id AND vc.used = false AND vc.attempts < 5
+              AND vc.code = :hash AND vc.expiresAt > :now
+            """)
+    int consume(@Param("id") UUID id, @Param("hash") String hash, @Param("now") Instant now);
+
+    @Modifying
+    @Query("""
+            UPDATE VerificationCode vc SET vc.attempts = vc.attempts + 1
+            WHERE vc.id = :id AND vc.used = false AND vc.attempts < 5 AND vc.expiresAt > :now
+            """)
+    int incrementFailedAttempts(@Param("id") UUID id, @Param("now") Instant now);
+
     // Invalidates every outstanding code of this type for the user so that
     // only the most recently issued one can ever be redeemed.
     @Modifying

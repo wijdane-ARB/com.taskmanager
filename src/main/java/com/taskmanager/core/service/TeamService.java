@@ -17,6 +17,8 @@ public interface TeamService {
 
     TeamResponse getTeamById(UUID userId, UUID teamId);
 
+    java.util.Map<String, Long> getEnterpriseOverview(UUID userId, UUID teamId);
+
     TeamResponse updateTeam(UUID callerId, UUID teamId, String newName);
 
     void deleteTeam(UUID callerId, UUID teamId);

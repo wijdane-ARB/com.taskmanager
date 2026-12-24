@@ -1,0 +1,6 @@
+.git
+target
+uploads
+.env
+.env.*
+frontend

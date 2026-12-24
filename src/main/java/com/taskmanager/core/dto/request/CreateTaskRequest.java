@@ -36,6 +36,9 @@ public record CreateTaskRequest(
         boolean isRecurring,
 
         @Size(max = 100)
-        String recurrenceRule
+        String recurrenceRule,
+
+        @Size(max = 80)
+        String recurrenceTimeZone
 
 ) {}

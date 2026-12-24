@@ -2,6 +2,7 @@
 package com.taskmanager.core.scheduler;
 
 import com.taskmanager.core.repository.RefreshTokenRepository;
+import com.taskmanager.core.repository.SignupAttemptRepository;
 import com.taskmanager.core.repository.VerificationCodeRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,13 +19,16 @@ public class TokenCleanupScheduler {
 
     private final RefreshTokenRepository refreshTokenRepository;
     private final VerificationCodeRepository verificationCodeRepository;
+    private final SignupAttemptRepository signupAttemptRepository;
 
     public TokenCleanupScheduler(
             RefreshTokenRepository refreshTokenRepository,
-            VerificationCodeRepository verificationCodeRepository
+            VerificationCodeRepository verificationCodeRepository,
+            SignupAttemptRepository signupAttemptRepository
     ) {
         this.refreshTokenRepository = refreshTokenRepository;
         this.verificationCodeRepository = verificationCodeRepository;
+        this.signupAttemptRepository = signupAttemptRepository;
     }
 
     @Scheduled(cron = "0 0 3 * * *", zone = "UTC") // 3:00 AM UTC every day
@@ -36,6 +40,7 @@ public class TokenCleanupScheduler {
 
         log.info("Starting expired verification code cleanup...");
         verificationCodeRepository.deleteAllExpiredBefore(Instant.now());
-        log.info("Expired verification code cleanup complete.");
+        signupAttemptRepository.deleteExpired(Instant.now());
+        log.info("Expired verification code and signup attempt cleanup complete.");
     }
 }

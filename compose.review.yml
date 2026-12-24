@@ -1,0 +1,70 @@
+# Standalone local-only review stack; never points to the original database.
+name: pebble-obsidian-review
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: taskmanager_review
+      POSTGRES_USER: taskmanager_review
+      POSTGRES_PASSWORD: "${REVIEW_DB_PASSWORD:?Generate a local review DB password}"
+    volumes:
+      - review_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "taskmanager_review", "-d", "taskmanager_review"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  mailpit:
+    # Publish the inbox on loopback via the edge network; SMTP stays on the private network.
+    networks: [default, edge]
+    image: axllent/mailpit:v1.27.8
+    ports:
+      - "127.0.0.1:18025:8025"
+  app:
+    build: .
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      DB_URL: jdbc:postgresql://postgres:5432/taskmanager_review
+      DB_USERNAME: taskmanager_review
+      DB_PASSWORD: "${REVIEW_DB_PASSWORD:?Generate a local review DB password}"
+      SPRING_DATA_REDIS_HOST: redis
+      JWT_SECRET: "${REVIEW_JWT_SECRET:?Generate a local review JWT secret}"
+      CODE_HMAC_SECRET: "${REVIEW_HMAC_SECRET:?Generate a distinct local review HMAC secret}"
+      CORS_ALLOWED_ORIGINS: http://localhost:13080,http://127.0.0.1:13080
+      MAIL_HOST: mailpit
+      MAIL_PORT: "1025"
+      MAIL_FROM: taskmanager@example.test
+      SPRING_APPLICATION_JSON: '{"spring":{"mail":{"properties":{"mail.smtp.auth":"false","mail.smtp.starttls.enable":"false"}}}}'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    volumes:
+      - review_uploads:/app/uploads
+  web:
+    # Docker Desktop cannot publish host ports from an internal-only network.
+    networks: [default, edge]
+    build: ./frontend
+    depends_on:
+      app:
+        condition: service_started
+    ports:
+      - "127.0.0.1:13080:8080"
+volumes:
+  review_db:
+  review_uploads:
+networks:
+  default:
+    internal: true
+  edge:
+    driver: bridge

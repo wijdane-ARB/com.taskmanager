@@ -10,6 +10,7 @@ import com.taskmanager.core.dto.response.TaskCommentResponse;
 import com.taskmanager.core.dto.response.TaskResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 
 import java.time.Instant;
 import java.util.List;
@@ -34,7 +35,7 @@ public interface TaskService {
     Page<TaskResponse> getTodaysTasks(UUID callerId, UUID teamId, String timeZoneId, Pageable pageable);
     Page<TaskResponse> getOverdueTasks(UUID callerId, UUID teamId, Pageable pageable);
     
-    List<TaskResponse> getCalendarTasks(UUID callerId, UUID teamId, Instant start, Instant end, boolean mineOnly);
+    Slice<TaskResponse> getCalendarTasks(UUID callerId, UUID teamId, Instant start, Instant end, boolean mineOnly, Pageable pageable);
 
     TaskResponse updateTask(UUID ownerId, UUID taskId, UpdateTaskRequest request);
     
@@ -48,7 +49,7 @@ public interface TaskService {
 
     TaskResponse deleteTask(UUID ownerId, UUID taskId);
 
-    String addAttachment(UUID callerId, UUID taskId, org.springframework.web.multipart.MultipartFile file);
+    AttachmentResponse addAttachment(UUID callerId, UUID taskId, org.springframework.web.multipart.MultipartFile file);
 
     List<AttachmentResponse> getAttachments(UUID callerId, UUID taskId);
 

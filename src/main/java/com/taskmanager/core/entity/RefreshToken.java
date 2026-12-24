@@ -40,6 +40,12 @@ public class RefreshToken {
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
 
+    @Column(name = "session_id", nullable = false, updatable = false)
+    private UUID sessionId;
+
+    @Column(name = "rotated_at")
+    private Instant rotatedAt;
+
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
@@ -59,7 +65,8 @@ public class RefreshToken {
 
     protected RefreshToken() {}
 
-    public RefreshToken(String token, User user, Instant expiresAt, String deviceInfo) {
+    public RefreshToken(String token, User user, UUID sessionId, Instant expiresAt, String deviceInfo) {
+        this.sessionId  = sessionId;
         this.token      = token;
         this.user       = user;
         this.expiresAt  = expiresAt;
@@ -67,7 +74,7 @@ public class RefreshToken {
     }
 
     public boolean isExpired() {
-        return Instant.now().isAfter(this.expiresAt);
+        return !Instant.now().isBefore(expiresAt);
     }
 
     public UUID getId()           { return id; }
@@ -75,7 +82,8 @@ public class RefreshToken {
     public User getUser()         { return user; }
     public Instant getExpiresAt() { return expiresAt; }
     public boolean isRevoked()    { return revoked; }
-    public void setRevoked(boolean revoked) { this.revoked = revoked; }
+    public UUID getSessionId()    { return sessionId; }
+    public Instant getRotatedAt() { return rotatedAt; }
     public String getDeviceInfo() { return deviceInfo; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

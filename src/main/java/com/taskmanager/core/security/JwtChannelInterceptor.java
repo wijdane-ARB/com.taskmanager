@@ -1,6 +1,7 @@
 // PATH: src/main/java/com/taskmanager/core/security/JwtChannelInterceptor.java
 package com.taskmanager.core.security;
 
+import com.taskmanager.core.security.JwtService.AccessSession;
 import com.taskmanager.core.service.TeamService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,13 +12,10 @@ import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.messaging.support.MessageHeaderAccessor;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.stereotype.Component;
 
 import java.security.Principal;
-import java.util.List;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -63,12 +61,12 @@ public class JwtChannelInterceptor implements ChannelInterceptor {
     private static final Pattern TEAM_TOPIC_PATTERN =
             Pattern.compile("^/topic/teams/([0-9a-fA-F-]{36})/(chat|tasks|typing)$");
 
-    private final JwtService jwtService;
+    private final AccessSessions accessSessions;
     private final TeamService teamService;
     private final WebSocketSessionRegistry sessions;
 
-    public JwtChannelInterceptor(JwtService jwtService, TeamService teamService, WebSocketSessionRegistry sessions) {
-        this.jwtService = jwtService;
+    public JwtChannelInterceptor(AccessSessions accessSessions, TeamService teamService, WebSocketSessionRegistry sessions) {
+        this.accessSessions = accessSessions;
         this.teamService = teamService;
         this.sessions = sessions;
     }
@@ -110,31 +108,29 @@ public class JwtChannelInterceptor implements ChannelInterceptor {
     }
 
     private void authenticateConnect(StompHeaderAccessor accessor) {
-        Principal principal = accessor.getUser();
+        AccessSession session = null;
+        if (accessor.getUser() instanceof Authentication authentication && authentication.isAuthenticated()
+                && authentication.getDetails() instanceof AccessSession upgradeSession) {
+            session = upgradeSession;
+        }
         String authHeader = accessor.getFirstNativeHeader("Authorization");
-
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            String token = authHeader.substring(7);
-            if (!jwtService.isTokenValid(token)) {
-                log.warn("STOMP CONNECT with invalid/expired token");
+        if (authHeader != null) {
+            if (!authHeader.startsWith("Bearer ")) {
                 throw new IllegalArgumentException("Unauthorized");
             }
-            principal = UsernamePasswordAuthenticationToken.authenticated(
-                    jwtService.extractUserId(token), null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+            var frameSession = accessSessions.authenticate(authHeader.substring(7))
+                    .orElseThrow(() -> new IllegalArgumentException("Unauthorized"));
+            if (session != null && (!session.userId().equals(frameSession.userId()) || session.version() != frameSession.version())) {
+                throw new IllegalArgumentException("Unauthorized");
+            }
+            session = frameSession;
         }
-
-        if (!(principal instanceof Authentication authentication)
-                || !authentication.isAuthenticated()
-                || !(authentication.getPrincipal() instanceof UUID userId)) {
-            log.warn("STOMP CONNECT without an authenticated UUID principal — denying");
-            throw new IllegalArgumentException("Unauthorized");
-        }
-        if (!sessions.bindUser(accessor.getSessionId(), userId)) {
+        if (session == null || !sessions.bindSession(accessor.getSessionId(), session)) {
             throw new IllegalArgumentException("Unauthorized");
         }
 
         // The accessor keeps the principal with the STOMP session across pooled threads.
-        accessor.setUser(authentication);
+        accessor.setUser(accessSessions.principal(session));
     }
 
     /**

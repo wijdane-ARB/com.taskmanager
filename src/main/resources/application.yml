@@ -1,5 +1,6 @@
 # FILE: application.yml
 server:
+  forward-headers-strategy: none
   port: 8080
   shutdown: graceful
 
@@ -17,6 +18,8 @@ spring:
     redis:
       host: localhost
       port: 6379
+      timeout: 2s
+      connect-timeout: 2s
   application:
     name: taskmanager-core
 
@@ -72,6 +75,9 @@ spring:
     properties:
       mail:
         smtp:
+          connectiontimeout: 2000
+          timeout: 3000
+          writetimeout: 3000
           auth: true
           starttls:
             enable: true
@@ -84,8 +90,10 @@ jwt:
 
 # ── App-specific settings ────────────────────────────────────────────────
 app:
-  trust-proxy-headers: ${APP_TRUST_PROXY_HEADERS:false}
-  trusted-proxy-hops: ${APP_TRUSTED_PROXY_HOPS:1}
+  storage:
+    team-quota-bytes: ${TEAM_ATTACHMENT_QUOTA_BYTES:104857600}
+  # Comma-separated IP addresses/CIDRs of reverse proxies controlled by this deployment.
+  trusted-proxies: ${APP_TRUSTED_PROXIES:}
   mail:
     from: ${MAIL_FROM:arbwij@gmail.com}
     code-expiry-minutes: 15
@@ -93,8 +101,7 @@ app:
     client-id: ${GOOGLE_CLIENT_ID:placeholder-google-client-id}
   security:
     # Server-side key for HMAC-ing 6-digit verification/reset codes.
-    # DEV default only — set CODE_HMAC_SECRET in every real environment.
-    code-hmac-secret: ${CODE_HMAC_SECRET:dev-only-change-me-code-hmac-secret-0123456789}
+    code-hmac-secret: "${CODE_HMAC_SECRET:}"
 
 logging:
   level:
@@ -119,7 +126,4 @@ management:
         include: health,info
 
 cors:
-  allowed-origins:
-    - "http://localhost:3000"
-    - "http://localhost:8080"
-    - "http://localhost:8081"
+  allowed-origins: "${CORS_ALLOWED_ORIGINS:}"

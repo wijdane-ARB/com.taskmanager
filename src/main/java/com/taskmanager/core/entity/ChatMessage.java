@@ -37,6 +37,9 @@ public class ChatMessage {
     @Column(name = "client_id")
     private UUID clientId;
 
+    @Column(name = "channel_position", insertable = false, updatable = false)
+    private Long channelPosition;
+
     @CreationTimestamp
     @Column(name = "timestamp", nullable = false, updatable = false)
     private Instant timestamp;

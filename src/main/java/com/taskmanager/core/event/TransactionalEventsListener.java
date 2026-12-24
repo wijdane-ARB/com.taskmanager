@@ -57,16 +57,16 @@ public class TransactionalEventsListener {
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @org.springframework.scheduling.annotation.Async("mailExecutor")
     public void handleSendEmail(SendEmailEvent event) {
         try {
             switch (event.type()) {
-                case VERIFICATION_CODE -> emailService.sendVerificationCode(event.toEmail(), event.displayName(), event.extra());
-                case PASSWORD_RESET_CODE -> emailService.sendPasswordResetCode(event.toEmail(), event.displayName(), event.extra());
+                case VERIFICATION_CODE -> emailService.sendInitialVerificationCode(event.toEmail(), event.displayName(), event.extra());
                 case TEAM_INVITE -> emailService.sendTeamInvite(event.toEmail(), event.extra(), event.displayName()); // extra = teamName
             }
             log.debug("Email event processed AFTER_COMMIT for {}", event.toEmail());
         } catch (Exception e) {
-            log.error("Failed to send email after commit: {}", e.getMessage());
+            log.error("Failed to dispatch an email after commit");
         }
     }
 }

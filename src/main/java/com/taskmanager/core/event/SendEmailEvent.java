@@ -6,9 +6,11 @@ public record SendEmailEvent(
         String extra, // code or inviterName
         EmailType type
 ) {
+    @Override
+    public String toString() { return "SendEmailEvent[" + type + "]"; }
+
     public enum EmailType {
         VERIFICATION_CODE,
-        PASSWORD_RESET_CODE,
         TEAM_INVITE
     }
 }

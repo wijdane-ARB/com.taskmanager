@@ -50,7 +50,11 @@ public record UpdateTaskRequest(
         @Size(max = 100)
         String recurrenceRule,
 
-        @NotNull(message = "Version is required for optimistic locking")
+        @Size(max = 80)
+        String recurrenceTimeZone,
+
+        @jakarta.validation.constraints.NotNull(message = "Version is required for optimistic locking")
+        @jakarta.validation.constraints.PositiveOrZero
         Long version,
 
         @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -62,6 +66,14 @@ public record UpdateTaskRequest(
                              Instant dueDate, Instant scheduledTime, PriorityLevel priorityLevel, TaskStatus status,
                              Integer estimatedDurationMinutes, Boolean isRecurring, String recurrenceRule, Long version) {
         this(title, description, assigneeId, clearAssignee, dueDate, scheduledTime, priorityLevel, status,
-                estimatedDurationMinutes, isRecurring, recurrenceRule, version, null);
+                estimatedDurationMinutes, isRecurring, recurrenceRule, null, version, null);
+    }
+
+    public UpdateTaskRequest(String title, String description, UUID assigneeId, Boolean clearAssignee,
+                             Instant dueDate, Instant scheduledTime, PriorityLevel priorityLevel, TaskStatus status,
+                             Integer estimatedDurationMinutes, Boolean isRecurring, String recurrenceRule,
+                             String recurrenceTimeZone, Long version) {
+        this(title, description, assigneeId, clearAssignee, dueDate, scheduledTime, priorityLevel, status,
+                estimatedDurationMinutes, isRecurring, recurrenceRule, recurrenceTimeZone, version, null);
     }
 }

@@ -19,11 +19,15 @@ import com.taskmanager.core.repository.TeamRepository;
 import com.taskmanager.core.repository.UserRepository;
 import com.taskmanager.core.service.EmailService;
 import com.taskmanager.core.service.TeamService;
+import com.taskmanager.core.service.StorageDeletionQueue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+import java.time.Duration;
+import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -45,9 +49,12 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 public class TeamServiceImpl implements TeamService {
 
+    private final StorageDeletionQueue storageDeletions;
+
     private static final Logger log = LoggerFactory.getLogger(TeamServiceImpl.class);
 
     private final TeamRepository teamRepository;
+    private final com.taskmanager.core.repository.ChatReadPositions chatReadPositions;
     private final TeamMemberRepository teamMemberRepository;
     private final TeamInviteRepository teamInviteRepository;
     private final UserRepository userRepository;
@@ -58,6 +65,8 @@ public class TeamServiceImpl implements TeamService {
 
     public TeamServiceImpl(
             TeamRepository teamRepository,
+            com.taskmanager.core.repository.ChatReadPositions chatReadPositions,
+            StorageDeletionQueue storageDeletions,
             TeamMemberRepository teamMemberRepository,
             TeamInviteRepository teamInviteRepository,
             UserRepository userRepository,
@@ -67,6 +76,8 @@ public class TeamServiceImpl implements TeamService {
             org.springframework.context.ApplicationEventPublisher eventPublisher
     ) {
         this.teamRepository = teamRepository;
+        this.chatReadPositions = chatReadPositions;
+        this.storageDeletions = storageDeletions;
         this.teamMemberRepository = teamMemberRepository;
         this.teamInviteRepository = teamInviteRepository;
         this.userRepository = userRepository;
@@ -84,6 +95,7 @@ public class TeamServiceImpl implements TeamService {
         User owner = findUserOrThrow(ownerId);
 
         Team team = new Team(request.name(), owner);
+        if (request.edition() != null) team.setEdition(request.edition());
         Team saved = teamRepository.saveAndFlush(team);
 
         // Owner is also a TeamMember row — single source of truth for
@@ -128,6 +140,22 @@ public class TeamServiceImpl implements TeamService {
     }
 
     @Override
+    public Map<String, Long> getEnterpriseOverview(UUID userId, UUID teamId) {
+        Team team = findTeamWithAccessOrThrow(teamId, userId);
+        if (team.getEdition() != com.taskmanager.core.enums.WorkspaceEdition.ENTERPRISE ||
+                !team.getOwner().getId().equals(userId)) {
+            throw new ForbiddenException("Enterprise owner access required.");
+        }
+        var active = com.taskmanager.core.enums.TaskStatus.ACTIVE;
+        var done = List.of(com.taskmanager.core.enums.TaskStatus.COMPLETED);
+        return Map.of("active", taskRepository.countWorkspaceStatus(teamId, active),
+                "inReview", taskRepository.countWorkspaceStatus(teamId, List.of(com.taskmanager.core.enums.TaskStatus.IN_REVIEW)),
+                "completed", taskRepository.countWorkspaceStatus(teamId, done),
+                "overdue", taskRepository.countWorkspaceOverdue(teamId, active, Instant.now()),
+                "completedOnTime", taskRepository.countWorkspaceCompletedOnTime(teamId));
+    }
+
+    @Override
     public List<TeamMemberResponse> getMembers(UUID userId, UUID teamId) {
         Team team = findTeamWithAccessOrThrow(teamId, userId);
 
@@ -147,14 +175,13 @@ public class TeamServiceImpl implements TeamService {
         List<UUID> teamIds = teamMemberRepository.findTeamIdsForUser(userId);
                 
         if (teamIds.isEmpty()) {
-            return Map.of("activeTasks", 0, "completedTasks", 0, "overdueTasks", 0, "completionRate", 0);
+            return Map.of("activeTasks", 0, "inReviewTasks", 0, "completedTasks", 0, "overdueTasks", 0, "completionRate", 0, "unreadCounts", Map.of());
         }
         
-        long activeTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds, List.of(
-                com.taskmanager.core.enums.TaskStatus.PENDING,
-                com.taskmanager.core.enums.TaskStatus.IN_PROGRESS,
-                com.taskmanager.core.enums.TaskStatus.REOPENED
-        ));
+        long activeTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds,
+                com.taskmanager.core.enums.TaskStatus.ACTIVE);
+        long inReviewTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds,
+                List.of(com.taskmanager.core.enums.TaskStatus.IN_REVIEW));
         long completedTasks = taskRepository.countTasksForUserInTeamsByStatus(userId, teamIds, List.of(com.taskmanager.core.enums.TaskStatus.COMPLETED));
         long overdueTasks = taskRepository.countOverdueTasksForUserInTeams(userId, teamIds, java.time.Instant.now(), List.of(com.taskmanager.core.enums.TaskStatus.COMPLETED, com.taskmanager.core.enums.TaskStatus.CANCELLED));
         
@@ -164,16 +191,13 @@ public class TeamServiceImpl implements TeamService {
         
         Map<String, Object> summary = new java.util.HashMap<>();
         summary.put("activeTasks", activeTasks);
+        summary.put("inReviewTasks", inReviewTasks);
         summary.put("completedTasks", completedTasks);
         summary.put("overdueTasks", overdueTasks);
         summary.put("completionRate", completionRate);
         
-        Map<String, Integer> unreadCounts = new java.util.HashMap<>();
-        for (UUID tId : teamIds) {
-            unreadCounts.put(tId.toString(), 0);
-        }
-        summary.put("unreadCounts", unreadCounts);
-        
+        summary.put("unreadCounts", chatReadPositions.unreadByTeam(userId));
+
         return summary;
     }
 
@@ -197,6 +221,9 @@ public class TeamServiceImpl implements TeamService {
         if (!team.getOwner().getId().equals(callerId)) {
             throw new ForbiddenException("Only the team owner can delete the team.");
         }
+        teamRepository.findByIdForUpdate(teamId)
+                .orElseThrow(() -> new ResourceNotFoundException("Team not found."));
+        storageDeletions.enqueueTeam(teamId);
         teamRepository.delete(team);
         log.info("Team {} deleted by owner {}", teamId, callerId);
     }
@@ -206,8 +233,15 @@ public class TeamServiceImpl implements TeamService {
     @Override
     @Transactional
     public TeamInviteResponse inviteMember(UUID inviterId, UUID teamId, TeamInviteRequest request) {
-        String email = request.email().trim().toLowerCase();
-        Team team = findTeamWithAccessOrThrow(teamId, inviterId);
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        if (!hasTeamAccess(teamId, inviterId)) throw new ResourceNotFoundException("Team not found.");
+        Team team = teamRepository.findByIdForUpdate(teamId)
+                .orElseThrow(() -> new ResourceNotFoundException("Team not found."));
+        if (!team.getOwner().getId().equals(inviterId)) {
+            throw new ForbiddenException("Only the team owner can invite members.");
+        }
+        Instant now = Instant.now();
+        teamInviteRepository.expirePending(teamId, email, now);
         
         // Strip carriage returns/newlines to prevent SMTP header injection
         String cleanTeamName = team.getName().replaceAll("[\\r\\n]", "");
@@ -228,7 +262,7 @@ public class TeamServiceImpl implements TeamService {
                     throw new IllegalStateException("An invite is already pending for this email.");
                 });
 
-        TeamInvite invite = new TeamInvite(team, email, inviter);
+        TeamInvite invite = new TeamInvite(team, email, inviter, now.plus(Duration.ofDays(7)));
         TeamInvite saved = teamInviteRepository.saveAndFlush(invite);
 
         log.info("Team {} invite sent to {} by user {}", teamId, email, inviterId);
@@ -253,7 +287,7 @@ public class TeamServiceImpl implements TeamService {
     public List<TeamInviteResponse> getMyPendingInvites(UUID userId) {
         User user = findUserOrThrow(userId);
         return teamInviteRepository
-                .findByInvitedEmailIgnoreCaseAndStatus(user.getEmail(), InviteStatus.PENDING)
+                .findByInvitedEmailIgnoreCaseAndStatusAndExpiresAtAfter(user.getEmail(), InviteStatus.PENDING, Instant.now())
                 .stream()
                 .map(TeamInviteResponse::from)
                 .toList();
@@ -267,8 +301,8 @@ public class TeamServiceImpl implements TeamService {
 
         validateInviteBelongsToCaller(invite, user);
 
-        if (invite.getStatus() != InviteStatus.PENDING) {
-            throw new IllegalStateException("This invite has already been " + invite.getStatus().name().toLowerCase() + ".");
+        if (invite.getStatus() != InviteStatus.PENDING || !Instant.now().isBefore(invite.getExpiresAt())) {
+            throw new IllegalStateException("This invite is no longer pending.");
         }
 
         Team team = invite.getTeam();
@@ -302,8 +336,8 @@ public class TeamServiceImpl implements TeamService {
 
         validateInviteBelongsToCaller(invite, user);
 
-        if (invite.getStatus() != InviteStatus.PENDING) {
-            throw new IllegalStateException("This invite has already been " + invite.getStatus().name().toLowerCase() + ".");
+        if (invite.getStatus() != InviteStatus.PENDING || !Instant.now().isBefore(invite.getExpiresAt())) {
+            throw new IllegalStateException("This invite is no longer pending.");
         }
 
         invite.decline();
@@ -377,7 +411,11 @@ public class TeamServiceImpl implements TeamService {
     }
 
     private TeamInvite findInviteOrThrow(UUID inviteId) {
-        return teamInviteRepository.findById(inviteId)
+        UUID teamId = teamInviteRepository.findTeamId(inviteId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invite not found."));
+        teamRepository.findByIdForUpdate(teamId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invite not found."));
+        return teamInviteRepository.findByIdForUpdate(inviteId)
                 .orElseThrow(() -> new ResourceNotFoundException("Invite not found."));
     }
 }

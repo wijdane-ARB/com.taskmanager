@@ -12,7 +12,8 @@ public record TeamResponse(
         String ownerDisplayName,
         long memberCount,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        com.taskmanager.core.enums.WorkspaceEdition edition
 ) {
     public static TeamResponse from(Team team, long memberCount) {
         return new TeamResponse(
@@ -22,7 +23,8 @@ public record TeamResponse(
                 team.getOwner().getDisplayName(),
                 memberCount,
                 team.getCreatedAt(),
-                team.getUpdatedAt()
+                team.getUpdatedAt(),
+                team.getEdition()
         );
     }
 }

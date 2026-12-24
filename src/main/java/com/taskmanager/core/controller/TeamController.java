@@ -58,6 +58,12 @@ public class TeamController {
         return ResponseEntity.ok(ApiResponse.ok(teamService.getTeamById(currentUserId, teamId)));
     }
 
+    @GetMapping("/{teamId}/enterprise-overview")
+    public ResponseEntity<ApiResponse<java.util.Map<String, Long>>> enterpriseOverview(
+            @AuthenticationPrincipal UUID currentUserId, @PathVariable UUID teamId) {
+        return ResponseEntity.ok(ApiResponse.ok(teamService.getEnterpriseOverview(currentUserId, teamId)));
+    }
+
     @PatchMapping("/{teamId}")
     public ResponseEntity<ApiResponse<TeamResponse>> updateTeam(
             @AuthenticationPrincipal UUID currentUserId,

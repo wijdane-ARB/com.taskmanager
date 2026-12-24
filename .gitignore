@@ -1,4 +1,5 @@
 HELP.md
+/config/application-default.properties
 target/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
@@ -31,3 +32,8 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Local review secret files and generated uploads
+.env.review
+.env.review.*
+uploads/
